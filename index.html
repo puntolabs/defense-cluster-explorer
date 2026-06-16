@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Defense Cluster Explorer</title>
+  <meta name="description" content="Explore precomputed U.S. metro defense asset clusters, anchors, technologies, activities, and award profiles.">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Raleway:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="wip-banner"><span class="wip-dot"></span>Prototype — static version generated from precomputed clustering outputs</div>
+
+  <nav class="nav">
+    <div class="nav-inner">
+      <div class="brand">Defense <span>Cluster Explorer</span></div>
+      <div class="nav-links">
+        <a href="#about">About</a>
+        <a href="#explorer" class="active">Metro Clusters</a>
+        <a href="#methodology">Methodology</a>
+      </div>
+    </div>
+  </nav>
+
+  <header class="hero" id="about">
+    <div class="eyebrow">Geographic Asset Concentrations</div>
+    <h1>Defense Clusters Across U.S. Metros</h1>
+    <p class="lead">A static web prototype for exploring where defense assets concentrate within metropolitan areas, what capabilities they contain, and how clusters compare within each region.</p>
+    <div class="hero-stats">
+      <div class="hs"><div class="lbl">Metros</div><div class="val" id="statMetros">—</div><div class="sub">with geocoded defense assets</div></div>
+      <div class="hs"><div class="lbl">Anchor-filtered clusters</div><div class="val" id="statAnchorClusters">—</div><div class="sub">candidate defense nodes</div></div>
+      <div class="hs"><div class="lbl">Assets</div><div class="val" id="statAssets">—</div><div class="sub">mapped facilities</div></div>
+    </div>
+  </header>
+
+  <main id="explorer">
+    <section class="explorer-shell">
+      <div class="section-head">
+        <div>
+          <div class="sec-eyebrow">Metro Cluster Explorer</div>
+          <h2>Explore One Region</h2>
+          <p>Select a metro to view its cluster scorecards, map, top organizations, and award-level technology/activity profiles.</p>
+        </div>
+      </div>
+
+      <div class="control-row">
+        <label class="metro-picker">
+          <span>Metro Area</span>
+          <input id="metroSearch" list="metroOptions" placeholder="Search or select a metro..." autocomplete="off">
+          <datalist id="metroOptions"></datalist>
+        </label>
+        <div class="segmented" aria-label="Cluster view">
+          <button class="seg active" data-view="anchor">Anchor-filtered clusters</button>
+          <button class="seg" data-view="all">All DBSCAN clusters</button>
+        </div>
+        <label class="check"><input type="checkbox" id="showNoise" checked> Show non-clustered assets</label>
+      </div>
+
+      <div class="parameter-card" id="parameterCard">Select a metro to load cluster parameters.</div>
+
+      <div class="metric-grid">
+        <div class="metric"><span>Assets shown</span><strong id="mAssets">—</strong></div>
+        <div class="metric"><span>Clusters shown</span><strong id="mClusters">—</strong></div>
+        <div class="metric"><span>Anchors shown</span><strong id="mAnchors">—</strong></div>
+        <div class="metric"><span>Organizations</span><strong id="mOrgs">—</strong></div>
+        <div class="metric"><span>Allocations</span><strong id="mAlloc">—</strong></div>
+      </div>
+
+      <h3 class="block-title">Cluster Scorecards</h3>
+      <div class="scorecard-grid" id="scorecards"></div>
+
+      <div class="map-layout">
+        <div class="map-panel">
+          <div id="clusterMap"></div>
+          <div class="map-legend">
+            <span><i class="dot clustered"></i>Clustered assets</span>
+            <span><i class="line"></i>Cluster boundary</span>
+            <span><i class="dot big5"></i>Big 5</span>
+            <span><i class="dot dod"></i>DoD Lab</span>
+            <span><i class="dot uni"></i>University / College</span>
+            <span><i class="dot mil"></i>Military Base</span>
+          </div>
+        </div>
+        <aside class="profile-panel" id="profilePanel">
+          <div class="panel-hint">Select a cluster on the map or scorecards to preview its profile.</div>
+        </aside>
+      </div>
+
+      <div class="tabs">
+        <button class="tab active" data-tab="clusters">Clusters</button>
+        <button class="tab" data-tab="assets">Top Assets</button>
+        <button class="tab" data-tab="tech">Award Technology Profile</button>
+        <button class="tab" data-tab="activity">Award Activity Profile</button>
+      </div>
+      <div class="table-panel" id="tablePanel"></div>
+    </section>
+
+    <section class="methodology" id="methodology">
+      <div class="sec-eyebrow">Methodology</div>
+      <h2>How Clusters Are Built</h2>
+      <div class="method-grid">
+        <div class="method-card">
+          <h3>DBSCAN Parameters</h3>
+          <p>DBSCAN uses a search radius in miles and a minimum nearby-asset threshold. A smaller radius captures compact local nodes; a higher threshold keeps only denser concentrations.</p>
+        </div>
+        <div class="method-card">
+          <h3>Anchor Filtering</h3>
+          <p>The anchor-filtered view retains clusters containing at least one Big 5 firm, university or college, or DoD lab. The all-clusters view keeps every DBSCAN cluster.</p>
+        </div>
+        <div class="method-card">
+          <h3>Static Data</h3>
+          <p>This site reads precomputed JSON files generated from the clustering pipeline. It does not rerun Python or recluster live in the browser.</p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="./app.js"></script>
+</body>
+</html>
