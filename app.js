@@ -9,6 +9,7 @@ const state = {
 };
 
 const COLORS = {
+  tl: "#f28e2b",
   noise: "#7e91ad",
   clustered: "#6f7479",
   boundary: "#f0f6ff",
@@ -35,9 +36,26 @@ function slugify(value) {
 }
 
 async function loadJson(path) {
-  const response = await fetch(path);
+  const response = await fetch(path, { cache: "no-store" });
   if (!response.ok) throw new Error(`Could not load ${path}`);
   return response.json();
+}
+
+function normalizeProfileText(value) {
+  return String(value || "—")
+    .replace(/\((\d+)% of coded \$,\s*(\d+)% of all \$,\s*([^)]+?)\)/g, "($2% of cluster $, $3)")
+    .replace(/\((\d+)% of all \$,\s*([^)]+?)\)/g, "($1% of cluster $, $2)");
+}
+
+function compactProfileText(value, limit = 5) {
+  const text = normalizeProfileText(value);
+  if (!text || text === "—") return "No coded profile";
+  return text
+    .split(";")
+    .map(item => item.trim().replace(/\((\d+(?:\.\d+)?)% of cluster \$,\s*[^)]*\)/g, "($1%)"))
+    .filter(Boolean)
+    .slice(0, limit)
+    .join("; ");
 }
 
 function getClusters() {
@@ -54,8 +72,49 @@ function visibleAssets() {
   return (state.msa?.assets || []).filter(asset => showNoise || Number(asset[col]) >= 0);
 }
 
+function currentMapBounds(paddingRatio = 0.08) {
+  if (state.msa?.map_bounds?.length !== 4) return null;
+  const [lonMin, latMin, lonMax, latMax] = state.msa.map_bounds.map(Number);
+  if (![lonMin, latMin, lonMax, latMax].every(Number.isFinite)) return null;
+  const lonPad = Math.max((lonMax - lonMin) * paddingRatio, 0.02);
+  const latPad = Math.max((latMax - latMin) * paddingRatio, 0.02);
+  return {
+    lonMin: lonMin - lonPad,
+    latMin: latMin - latPad,
+    lonMax: lonMax + lonPad,
+    latMax: latMax + latPad,
+  };
+}
+
+function assetInsideMapBounds(asset, bounds) {
+  if (!bounds) return true;
+  const lat = Number(asset.lat);
+  const lon = Number(asset.lon);
+  return Number.isFinite(lat) && Number.isFinite(lon)
+    && lon >= bounds.lonMin && lon <= bounds.lonMax
+    && lat >= bounds.latMin && lat <= bounds.latMax;
+}
+
+function mapVisibleAssets() {
+  const bounds = currentMapBounds();
+  return visibleAssets().filter(asset => assetInsideMapBounds(asset, bounds));
+}
+
 function realAnchor(asset) {
   return asset.anchor_type && asset.anchor_type !== "Non-anchor";
+}
+
+function displayAssetCategory(asset) {
+  if (realAnchor(asset)) return asset.anchor_type;
+  const raw = asset.asset_subtype || asset.org_type_final || asset.asset_type || "Asset";
+  const labels = {
+    "The Big 5 Contractors": "Big 5 Firm",
+    "DoD Labs": "DoD Lab",
+    "Universities": "University / College",
+    "Colleges": "University / College",
+    "Military Bases": "Military Base",
+  };
+  return labels[raw] || raw;
 }
 
 function assetColor(asset) {
@@ -109,12 +168,167 @@ function topProfileText(cluster, kind) {
   const profile = profileFor(cluster, kind);
   if (!profile) return "—";
   const text = kind === "technology" ? profile.top_award_technologies : profile.top_award_activities;
-  return text || "—";
+  return normalizeProfileText(text);
+}
+
+function splitList(value) {
+  return String(value || "")
+    .split(";")
+    .map(item => item.trim())
+    .filter(Boolean);
+}
+
+function uniqueListText(value) {
+  const seen = new Set();
+  const items = splitList(value).filter(item => {
+    const key = item.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  return items.length ? items.join("; ") : "—";
 }
 
 function firstProfileLabel(text) {
   if (!text || text === "—") return "No coded profile";
   return text.split(";")[0].replace(/\s*\(.*/, "");
+}
+
+function firstProfileLabelWithShare(text) {
+  if (!text || text === "—") return "No coded profile";
+  const first = text.split(";")[0];
+  const label = first.replace(/\s*\(.*/, "");
+  const share = first.match(/\((\d+(?:\.\d+)?)% of cluster \$,/);
+  return share ? `${label} (${share[1]}%)` : label;
+}
+
+function clusterAssets(cluster) {
+  const id = Number(cluster.node_id ?? cluster.cluster_id);
+  return (state.msa?.assets || []).filter(asset => Number(asset[clusterColumn()]) === id);
+}
+
+function leadingSector(cluster, includeShare = false) {
+  const totals = new Map();
+  clusterAssets(cluster).forEach(asset => {
+    const allocation = Number(asset.estimated_annual_allocations_usd || 0);
+    uniqueListText(asset.defense_sector).split("; ").filter(item => item !== "—").forEach(sector => {
+      totals.set(sector, (totals.get(sector) || 0) + allocation);
+    });
+  });
+  if (!totals.size) return "No coded sector";
+  const [sector, value] = [...totals.entries()].sort((a, b) => b[1] - a[1])[0];
+  if (!includeShare) return sector;
+  const denominator = [...totals.values()].reduce((sum, item) => sum + item, 0);
+  return denominator > 0 ? `${sector} (${fmt.pct(value / denominator)})` : sector;
+}
+
+function sectorProfileText(cluster, limit = 5) {
+  const totals = new Map();
+  clusterAssets(cluster).forEach(asset => {
+    const allocation = Number(asset.estimated_annual_allocations_usd || 0);
+    uniqueListText(asset.defense_sector).split("; ").filter(item => item !== "—").forEach(sector => {
+      totals.set(sector, (totals.get(sector) || 0) + allocation);
+    });
+  });
+  if (!totals.size) return "No coded sector";
+  const denominator = [...totals.values()].reduce((sum, item) => sum + item, 0);
+  return [...totals.entries()]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, limit)
+    .map(([sector, value]) => denominator > 0 ? `${sector} (${fmt.pct(value / denominator)})` : sector)
+    .join("; ");
+}
+
+function anchorMix(cluster) {
+  const counts = {};
+  clusterAssets(cluster).forEach(asset => {
+    if (realAnchor(asset)) counts[asset.anchor_type] = (counts[asset.anchor_type] || 0) + 1;
+  });
+  return counts;
+}
+
+function clusterTypology(cluster) {
+  const counts = anchorMix(cluster);
+  const big5 = counts["Big 5 Firm"] || 0;
+  const university = counts["University / College"] || 0;
+  const lab = counts["DoD Lab"] || 0;
+  const total = big5 + university + lab;
+  const topShare = Number(cluster.top_org_allocation_share || 0);
+
+  if (total === 0) return "Asset concentration";
+  if (lab > 0 && university > 0 && big5 > 0) return "Multi-anchor defense node";
+  if (lab > 0 && university > 0) return "Lab-university node";
+  if (lab > 0) return "Lab-linked node";
+  if (big5 > 0 && university > 0) return "Company-university node";
+  if (big5 > 0) return "Company-led node";
+  if (university > 1) return "University-led node";
+  if (university > 0 && topShare >= 0.6) return "University-anchored supplier node";
+  return "University-anchored node";
+}
+
+function techFirmSummary(cluster, limit = 5) {
+  const totals = new Map();
+  clusterAssets(cluster)
+    .filter(asset => asset.innovation_firm_group)
+    .forEach(asset => {
+      const key = `${asset.organization_name || "Unknown"}|||${asset.innovation_firm_group || "Technology-oriented firm"}`;
+      const current = totals.get(key) || {
+        organization: asset.organization_name || "Unknown",
+        group: asset.innovation_firm_group || "Technology-oriented firm",
+        allocations: 0,
+      };
+      current.allocations += Number(asset.estimated_annual_allocations_usd || 0);
+      totals.set(key, current);
+    });
+  return [...totals.values()]
+    .sort((a, b) => b.allocations - a.allocations)
+    .slice(0, limit);
+}
+
+function topAnchors(cluster, limit = 5) {
+  const totals = new Map();
+  clusterAssets(cluster)
+    .filter(asset => realAnchor(asset))
+    .forEach(asset => {
+      const key = asset.organization_name || "Unknown";
+      const current = totals.get(key) || {
+        organization: asset.organization_name || "Unknown",
+        type: displayAssetCategory(asset),
+        allocations: 0,
+      };
+      current.allocations += Number(asset.estimated_annual_allocations_usd || 0);
+      totals.set(key, current);
+    });
+  return [...totals.values()]
+    .sort((a, b) => b.allocations - a.allocations)
+    .slice(0, limit);
+}
+
+function topAssets(cluster, limit = 5) {
+  const totals = new Map();
+  clusterAssets(cluster).forEach(asset => {
+    const key = asset.organization_name || "Unknown";
+    const allocation = Number(asset.estimated_annual_allocations_usd || 0);
+    const current = totals.get(key) || {
+      organization: asset.organization_name || "Unknown",
+      type: displayAssetCategory(asset),
+      allocations: 0,
+      largestRowAllocation: -Infinity,
+      hasAnchor: false,
+    };
+    current.allocations += allocation;
+    if (realAnchor(asset) && !current.hasAnchor) {
+      current.type = displayAssetCategory(asset);
+      current.hasAnchor = true;
+    } else if (!current.hasAnchor && allocation > current.largestRowAllocation) {
+      current.type = displayAssetCategory(asset);
+    }
+    current.largestRowAllocation = Math.max(current.largestRowAllocation, allocation);
+    totals.set(key, current);
+  });
+  return [...totals.values()]
+    .sort((a, b) => b.allocations - a.allocations)
+    .slice(0, limit);
 }
 
 function distinctiveIndicators(cluster, clusters) {
@@ -144,9 +358,44 @@ function initMetroPicker() {
   const options = document.getElementById("metroOptions");
   options.innerHTML = state.manifest.metros.map(row => `<option value="${escapeHtml(row.metro_area_std)}"></option>`).join("");
   const input = document.getElementById("metroSearch");
+  const dropdown = document.getElementById("metroDropdown");
   const defaultMetro = state.manifest.metros.find(row => row.metro_area_std === "Philadelphia-Camden-Wilmington, PA-NJ-DE-MD") || state.manifest.metros[0];
   input.value = defaultMetro.metro_area_std;
+
+  function renderMetroDropdown(query = "") {
+    const q = query.trim().toLowerCase();
+    const rows = state.manifest.metros
+      .filter(row => !q || row.metro_area_std.toLowerCase().includes(q))
+      .slice(0, 40);
+    dropdown.innerHTML = rows.length
+      ? rows.map(row => `<button type="button" class="metro-option" data-slug="${escapeHtml(row.slug)}">${escapeHtml(row.metro_area_std)}<span>${fmt.n(row.asset_count)} assets · ${fmt.n(row.anchor_filtered_cluster_count)} anchor nodes</span></button>`).join("")
+      : `<div class="metro-empty">No metro found</div>`;
+    dropdown.classList.add("open");
+    dropdown.querySelectorAll(".metro-option").forEach(button => {
+      button.addEventListener("mousedown", event => event.preventDefault());
+      button.addEventListener("click", async () => {
+        const row = state.manifest.metros.find(item => item.slug === button.dataset.slug);
+        if (!row) return;
+        input.value = row.metro_area_std;
+        dropdown.classList.remove("open");
+        await selectMetro(row);
+      });
+    });
+  }
+
+  input.addEventListener("focus", () => {
+    input.select();
+    renderMetroDropdown("");
+  });
+  input.addEventListener("click", () => renderMetroDropdown(input.value));
+  input.addEventListener("input", () => renderMetroDropdown(input.value));
   input.addEventListener("change", () => selectMetroByName(input.value));
+  input.addEventListener("keydown", event => {
+    if (event.key === "Escape") dropdown.classList.remove("open");
+  });
+  document.addEventListener("click", event => {
+    if (!event.target.closest(".metro-picker")) dropdown.classList.remove("open");
+  });
   selectMetro(defaultMetro);
 }
 
@@ -162,7 +411,7 @@ async function selectMetro(row) {
 }
 
 function renderMetrics() {
-  const assets = visibleAssets();
+  const assets = mapVisibleAssets();
   const clusters = getClusters();
   const clusteredIds = new Set(assets.filter(a => Number(a[clusterColumn()]) >= 0).map(a => Number(a[clusterColumn()])));
   const visibleClusters = clusters.filter(c => clusteredIds.has(Number(c.node_id ?? c.cluster_id)));
@@ -171,6 +420,9 @@ function renderMetrics() {
   document.getElementById("mAnchors").textContent = fmt.n(assets.filter(a => a.is_anchor_record === true).length);
   document.getElementById("mOrgs").textContent = fmt.n(new Set(assets.map(a => a.organization_name).filter(Boolean)).size);
   document.getElementById("mAlloc").textContent = fmt.usd(assets.reduce((sum, a) => sum + Number(a.estimated_annual_allocations_usd || 0), 0));
+  const viewLabel = state.clusterView === "anchor" ? "anchor-filtered clusters" : "all DBSCAN clusters";
+  document.getElementById("regionalOverviewText").textContent =
+    `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
 }
 
 function renderParameters() {
@@ -179,7 +431,7 @@ function renderParameters() {
     <strong>${escapeHtml(state.msa.metro_area_std)}</strong><br>
     Search radius: <strong>${Number(summary.eps_miles || 0).toFixed(2)} miles</strong>
     &nbsp; | &nbsp; Minimum nearby assets: <strong>${fmt.n(summary.min_samples)}</strong><br>
-    <span>These settings define how tightly assets must be located to form a DBSCAN cluster. The current view is <strong>${state.clusterView === "anchor" ? "anchor-filtered" : "all DBSCAN clusters"}</strong>.</span>
+    <span>Clusters are formed from spatial proximity: a group appears when enough assets are located within the search radius, regardless of asset type.</span>
   `;
 }
 
@@ -194,14 +446,18 @@ function renderScorecards() {
     const id = Number(cluster.node_id ?? cluster.cluster_id);
     const display = cluster.display_cluster_id ?? id;
     const indicators = distinctiveIndicators(cluster, clusters);
+    const anchors = topAnchors(cluster, 5);
+    const anchorNames = anchors.length ? anchors.map(a => a.organization).join("; ") : "No anchors";
     const active = state.selectedClusterId === id ? " active" : "";
     return `
       <article class="scorecard${active}" data-cluster-id="${id}">
         <div class="score-top"><span class="score-id">Cluster ${display}</span><span>${fmt.usd(cluster.allocations_usd)}</span></div>
-        <div class="score-name">${escapeHtml(cluster.top_allocation_org || "Cluster profile")}</div>
         <div class="score-indicators">${indicators.map(i => `<span class="pill">${escapeHtml(i)}</span>`).join("") || `<span class="pill">${escapeHtml(allocationStructure(cluster))}</span>`}</div>
         <div class="score-stats">
           <strong>${fmt.n(cluster.asset_count)}</strong> assets · <strong>${fmt.n(cluster.unique_orgs)}</strong> orgs · <strong>${fmt.n(cluster.anchor_record_count)}</strong> anchors<br>
+          Typology: <strong>${escapeHtml(clusterTypology(cluster))}</strong><br>
+          Top anchors: <strong>${escapeHtml(anchorNames)}</strong><br>
+          Leading sector: <strong>${escapeHtml(leadingSector(cluster))}</strong><br>
           Leading org share: <strong>${fmt.pct(cluster.top_org_allocation_share)}</strong><br>
           Top activity: <strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "activity")))}</strong><br>
           Top technology: <strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "technology")))}</strong>
@@ -225,7 +481,7 @@ function renderMap() {
   }
   state.layers.forEach(layer => layer.remove());
   state.layers = [];
-  const assets = visibleAssets();
+  const assets = mapVisibleAssets();
   const bounds = [];
   const col = clusterColumn();
   assets.forEach(asset => {
@@ -265,7 +521,12 @@ function renderMap() {
     const labelMarker = L.marker([lat, lon], { icon: label, interactive: false }).addTo(state.map);
     state.layers.push(circle, labelMarker);
   });
-  if (bounds.length) state.map.fitBounds(bounds, { padding: [24, 24] });
+  if (state.msa.map_bounds?.length === 4) {
+    const [lonMin, latMin, lonMax, latMax] = state.msa.map_bounds.map(Number);
+    state.map.fitBounds([[latMin, lonMin], [latMax, lonMax]], { padding: [24, 24] });
+  } else if (bounds.length) {
+    state.map.fitBounds(bounds, { padding: [24, 24] });
+  }
 }
 
 function selectCluster(id) {
@@ -283,71 +544,123 @@ function renderProfile() {
     return;
   }
   const display = cluster.display_cluster_id ?? state.selectedClusterId;
-  const assets = state.msa.assets
-    .filter(a => Number(a[clusterColumn()]) === state.selectedClusterId)
-    .sort((a, b) => Number(b.estimated_annual_allocations_usd || 0) - Number(a.estimated_annual_allocations_usd || 0))
-    .slice(0, 5);
-  const techFirms = state.msa.assets
-    .filter(a => Number(a[clusterColumn()]) === state.selectedClusterId && a.innovation_firm_group)
-    .slice(0, 8);
+  const assets = topAssets(cluster, 5);
+  const anchors = topAnchors(cluster, 5);
+  const techFirms = techFirmSummary(cluster, 5);
   panel.innerHTML = `
     <div class="profile-title">Cluster ${display}</div>
     <div class="profile-row"><span>Assets</span><strong>${fmt.n(cluster.asset_count)}</strong></div>
     <div class="profile-row"><span>Organizations</span><strong>${fmt.n(cluster.unique_orgs)}</strong></div>
     <div class="profile-row"><span>Allocations</span><strong>${fmt.usd(cluster.allocations_usd)}</strong></div>
     <div class="profile-row"><span>Anchors</span><strong>${fmt.n(cluster.anchor_record_count)}</strong></div>
+    <div class="profile-row"><span>Typology</span><strong>${escapeHtml(clusterTypology(cluster))}</strong></div>
+    <div class="profile-row"><span>Leading sector</span><strong>${escapeHtml(leadingSector(cluster))}</strong></div>
     <div class="profile-row"><span>Structure</span><strong>${allocationStructure(cluster)}</strong></div>
     <div class="profile-row"><span>Top activity</span><strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "activity")))}</strong></div>
     <div class="profile-row"><span>Top technology</span><strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "technology")))}</strong></div>
+    <h3 class="block-title">Top Anchors</h3>
+    ${anchors.length ? anchors.map(a => `<div class="profile-row"><span>${escapeHtml(a.type)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("") : `<p style="color:var(--tm)">No anchors available in this cluster.</p>`}
     <h3 class="block-title">Top Assets</h3>
-    ${assets.map(a => `<div class="profile-row"><span>${escapeHtml(a.asset_subtype || a.asset_type || "Asset")}</span><strong>${escapeHtml(a.organization_name || "Unknown")}<br>${fmt.usd(a.estimated_annual_allocations_usd)}</strong></div>`).join("")}
+    ${assets.map(a => `<div class="profile-row"><span>${escapeHtml(a.type)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("")}
     <h3 class="block-title">Technology-Oriented Firms</h3>
-    ${techFirms.length ? techFirms.map(a => `<div class="profile-row"><span>${escapeHtml(a.innovation_firm_group)}</span><strong>${escapeHtml(a.organization_name || "Unknown")}</strong></div>`).join("") : `<p style="color:var(--tm)">No technology-oriented firm group available in this cluster.</p>`}
+    ${techFirms.length ? techFirms.map(a => `<div class="profile-row"><span>${escapeHtml(a.group)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("") : `<p style="color:var(--tm)">No technology-oriented firm group available in this cluster.</p>`}
   `;
 }
 
 function renderTable() {
   const panel = document.getElementById("tablePanel");
+  const note = document.getElementById("tableNote");
+  const definitions = document.getElementById("tableDefinitions");
   const clusters = getClusters().slice().sort((a, b) => Number(b.allocations_usd || 0) - Number(a.allocations_usd || 0));
+  let headers = [];
+  let rows = [];
   if (state.currentTab === "clusters") {
-    panel.innerHTML = tableHtml(
-      ["Cluster", "Assets", "Organizations", "Anchors", "Allocations", "Structure", "Top Organization", "Leader Share"],
-      clusters.map(c => [
+    note.textContent = "This table summarizes the clusters visible in the current view. It combines spatial scale, anchor mix, concentration, and award-level leading activity and technology to help compare clusters within the selected metro.";
+    headers = [
+      { label: "Cluster", title: "Display cluster ID used in the map and scorecards." },
+      { label: "Typology", title: "Rule-based cluster type derived from the mix of Big 5, university/college, and DoD lab anchors." },
+      { label: "Assets", title: "Number of mapped defense asset records in the cluster." },
+      { label: "Organizations", title: "Unique organization names represented in the cluster." },
+      { label: "Anchors", title: "Anchor records in the cluster: Big 5 firms, universities/colleges, and DoD labs." },
+      { label: "Allocations", title: "Estimated annual allocations tied to assets in the cluster." },
+      { label: "Leading Sector", title: "Defense sector with the largest allocation total among assets in the cluster, with its share of coded sector allocations." },
+      { label: "Leading Activity", title: "Largest award-level activity, with its share of cluster award allocations." },
+      { label: "Leading Technology", title: "Largest award-level technology, with its share of cluster award allocations." },
+      { label: "Structure", title: "Allocation concentration around the leading organization, with the leader's share of cluster allocations." },
+      { label: "Top Organization", title: "Organization with the highest allocation total in the cluster, with its share of cluster allocations." },
+    ];
+    rows = clusters.map(c => [
         c.display_cluster_id ?? c.node_id,
+        clusterTypology(c),
         fmt.n(c.asset_count),
         fmt.n(c.unique_orgs),
         fmt.n(c.anchor_record_count),
         fmt.usd(c.allocations_usd),
-        allocationStructure(c),
-        c.top_allocation_org || "—",
-        fmt.pct(c.top_org_allocation_share),
-      ]),
-    );
+        leadingSector(c, true),
+        firstProfileLabelWithShare(topProfileText(c, "activity")),
+        firstProfileLabelWithShare(topProfileText(c, "technology")),
+        `${allocationStructure(c)} (${fmt.pct(c.top_org_allocation_share)} leader share)`,
+        c.top_allocation_org ? `${c.top_allocation_org} (${fmt.pct(c.top_org_allocation_share)})` : "—",
+      ]);
   } else if (state.currentTab === "assets") {
+    note.textContent = "This table lists the largest assets in the selected metro and current cluster view. Use it to identify leading organizations, asset types, activities, technologies, and allocation scale.";
     const col = clusterColumn();
-    const rows = visibleAssets()
+    const assetRows = visibleAssets()
       .filter(a => Number(a[col]) >= 0)
       .sort((a, b) => Number(b.estimated_annual_allocations_usd || 0) - Number(a.estimated_annual_allocations_usd || 0))
       .slice(0, 100);
-    panel.innerHTML = tableHtml(
-      ["Organization", "Cluster", "City", "Type", "Technology Firm Group", "Activity", "Technology", "Allocations"],
-      rows.map(a => [a.organization_name, a[col], a.city, a.asset_subtype, a.innovation_firm_group || "—", a.activity || "—", a.technology || "—", fmt.usd(a.estimated_annual_allocations_usd)]),
-    );
+    headers = [
+      { label: "Organization", title: "Asset organization name." },
+      { label: "Cluster", title: "Cluster ID in the current view. -1 means non-clustered/noise." },
+      { label: "City", title: "Asset city and state." },
+      { label: "Type", title: "Asset subtype from the defense asset database." },
+      { label: "Technology Firm Group", title: "Internal firm grouping for technology-oriented or R&D-related firms, when available." },
+      { label: "Activity", title: "Activity label attached to the asset record." },
+      { label: "Technology", title: "Technology label attached to the asset record." },
+      { label: "Allocations", title: "Estimated annual allocations tied to the asset." },
+    ];
+    rows = assetRows.map(a => [a.organization_name, a[col], a.city, displayAssetCategory(a), a.innovation_firm_group || "—", uniqueListText(a.activity), uniqueListText(a.technology), fmt.usd(a.estimated_annual_allocations_usd)]);
+  } else if (state.currentTab === "detail") {
+    note.textContent = "This table combines sector, activity, and technology profiles for each cluster. It is a more detailed view of the leading-sector, leading-activity, and leading-technology fields in the cluster summary table.";
+    headers = [
+      { label: "Cluster", title: "Display cluster ID used in the map and scorecards." },
+      { label: "Top Sectors", title: "Top asset-level defense sectors by share of coded sector allocations within the cluster." },
+      { label: "Top Activities", title: "Top award-level activity labels by share of cluster award allocations." },
+      { label: "Top Technologies", title: "Top award-level technology labels by share of cluster award allocations." },
+    ];
+    rows = clusters.map(c => [
+      c.display_cluster_id ?? c.node_id,
+      sectorProfileText(c, 5),
+      compactProfileText(profileFor(c, "activity")?.top_award_activities, 5),
+      compactProfileText(profileFor(c, "technology")?.top_award_technologies, 5),
+    ]);
   } else {
-    const kind = state.currentTab === "tech" ? "technology" : "activity";
-    const viewName = state.clusterView === "anchor" ? "Anchor-filtered clusters" : "All DBSCAN clusters";
-    const profiles = (state.msa.award_profiles?.[kind] || []).filter(p => p.cluster_view === viewName);
-    const topField = kind === "technology" ? "top_award_technologies" : "top_award_activities";
-    const shareField = kind === "technology" ? "technology_coded_allocation_share" : "activity_coded_allocation_share";
-    panel.innerHTML = tableHtml(
-      ["Cluster", "Awards", "Award Allocations", "Coded Share", kind === "technology" ? "Top Technologies" : "Top Activities"],
-      profiles.map(p => [p.display_cluster_id ?? p.dbscan_node_id, fmt.n(p.award_count), fmt.usd(p.total_award_allocations_usd), fmt.pct(p[shareField]), p[topField] || "—"]),
-    );
+    state.currentTab = "clusters";
+    return renderTable();
   }
+  definitions.innerHTML = tableDefinitionsHtml(headers);
+  panel.innerHTML = tableHtml(headers, rows);
 }
 
 function tableHtml(headers, rows) {
-  return `<table><thead><tr>${headers.map(h => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((cell, idx) => `<td class="${idx > 0 && idx < 4 ? "num" : ""}">${escapeHtml(cell ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  const head = headers.map(header => {
+    const obj = typeof header === "string" ? { label: header, title: "" } : header;
+    return `<th${obj.title ? ` class="has-tooltip" data-tooltip="${escapeHtml(obj.title)}"` : ""}>${escapeHtml(obj.label)}</th>`;
+  }).join("");
+  return `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((cell, idx) => `<td class="${idx > 0 && idx < 5 ? "num" : ""}">${escapeHtml(cell ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+}
+
+function tableDefinitionsHtml(headers) {
+  const definitions = headers.filter(header => typeof header !== "string" && header.title);
+  if (!definitions.length) return "";
+  return `
+    <details>
+      <summary>Column definitions</summary>
+      <div class="definition-list">
+        ${definitions.map(item => `<div><strong>${escapeHtml(item.label)}</strong><span>${escapeHtml(item.title)}</span></div>`).join("")}
+      </div>
+    </details>
+  `;
 }
 
 function renderAll() {

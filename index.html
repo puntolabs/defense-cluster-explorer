@@ -9,10 +9,10 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Raleway:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./styles.css?v=20260625h">
 </head>
 <body>
-  <div class="wip-banner"><span class="wip-dot"></span>Prototype — static version generated from precomputed clustering outputs</div>
+  <div class="wip-banner"><span class="wip-dot"></span>Work in progress — content being defined and reviewed</div>
 
   <nav class="nav">
     <div class="nav-inner">
@@ -28,10 +28,10 @@
   <header class="hero" id="about">
     <div class="eyebrow">Geographic Asset Concentrations</div>
     <h1>Defense Clusters Across U.S. Metros</h1>
-    <p class="lead">A static web prototype for exploring where defense assets concentrate within metropolitan areas, what capabilities they contain, and how clusters compare within each region.</p>
+    <p class="lead">Defense activity is not only distributed across metros, it also concentrates within them. This dashboard maps defense-related assets to show where regional defense ecosystems emerge. By identifying where primes, suppliers, universities, DoD labs, and technology-oriented firms co-locate, the tool helps policymakers and regional leaders spot opportunities for convening, corridor-building, supplier engagement, partnerships, and targeted place-based investment.</p>
     <div class="hero-stats">
       <div class="hs"><div class="lbl">Metros</div><div class="val" id="statMetros">—</div><div class="sub">with geocoded defense assets</div></div>
-      <div class="hs"><div class="lbl">Anchor-filtered clusters</div><div class="val" id="statAnchorClusters">—</div><div class="sub">candidate defense nodes</div></div>
+      <div class="hs"><div class="lbl">Clusters</div><div class="val" id="statAnchorClusters">—</div><div class="sub">candidate defense nodes</div></div>
       <div class="hs"><div class="lbl">Assets</div><div class="val" id="statAssets">—</div><div class="sub">mapped facilities</div></div>
     </div>
   </header>
@@ -42,7 +42,7 @@
         <div>
           <div class="sec-eyebrow">Metro Cluster Explorer</div>
           <h2>Explore One Region</h2>
-          <p>Select a metro to view its cluster scorecards, map, top organizations, and award-level technology/activity profiles.</p>
+          <p>Select a metro to view spatial clusters, regional metrics, cluster scorecards, top organizations, and award-level technology/activity profiles. Use the cluster view toggle to compare anchor-filtered nodes, which retain clusters with at least one Big 5 firm, university/college, or DoD lab, against all spatial clusters.</p>
         </div>
       </div>
 
@@ -51,6 +51,7 @@
           <span>Metro Area</span>
           <input id="metroSearch" list="metroOptions" placeholder="Search or select a metro..." autocomplete="off">
           <datalist id="metroOptions"></datalist>
+          <div class="metro-dropdown" id="metroDropdown" role="listbox"></div>
         </label>
         <div class="segmented" aria-label="Cluster view">
           <button class="seg active" data-view="anchor">Anchor-filtered clusters</button>
@@ -60,17 +61,6 @@
       </div>
 
       <div class="parameter-card" id="parameterCard">Select a metro to load cluster parameters.</div>
-
-      <div class="metric-grid">
-        <div class="metric"><span>Assets shown</span><strong id="mAssets">—</strong></div>
-        <div class="metric"><span>Clusters shown</span><strong id="mClusters">—</strong></div>
-        <div class="metric"><span>Anchors shown</span><strong id="mAnchors">—</strong></div>
-        <div class="metric"><span>Organizations</span><strong id="mOrgs">—</strong></div>
-        <div class="metric"><span>Allocations</span><strong id="mAlloc">—</strong></div>
-      </div>
-
-      <h3 class="block-title">Cluster Scorecards</h3>
-      <div class="scorecard-grid" id="scorecards"></div>
 
       <div class="map-layout">
         <div class="map-panel">
@@ -89,12 +79,31 @@
         </aside>
       </div>
 
+      <div class="regional-overview">
+        <div>
+          <h3>Metro Overview</h3>
+          <p id="regionalOverviewText">Use these metrics as a quick read of the selected metro and current cluster view.</p>
+        </div>
+        <div class="metric-grid">
+          <div class="metric"><span>Assets shown</span><strong id="mAssets">—</strong></div>
+          <div class="metric"><span>Clusters shown</span><strong id="mClusters">—</strong></div>
+          <div class="metric"><span>Anchors shown</span><strong id="mAnchors">—</strong></div>
+          <div class="metric"><span>Organizations</span><strong id="mOrgs">—</strong></div>
+          <div class="metric"><span>Allocations</span><strong id="mAlloc">—</strong></div>
+        </div>
+      </div>
+
+      <h3 class="block-title">Cluster Scorecards</h3>
+      <p class="block-note">Use these cards after reading the map: they summarize scale, anchor structure, leading sector, concentration, and technology-oriented firms for each cluster.</p>
+      <div class="scorecard-grid" id="scorecards"></div>
+
       <div class="tabs">
         <button class="tab active" data-tab="clusters">Clusters</button>
         <button class="tab" data-tab="assets">Top Assets</button>
-        <button class="tab" data-tab="tech">Award Technology Profile</button>
-        <button class="tab" data-tab="activity">Award Activity Profile</button>
+        <button class="tab" data-tab="detail">Cluster Profile Detail</button>
       </div>
+      <p class="table-note" id="tableNote"></p>
+      <div class="table-definitions" id="tableDefinitions"></div>
       <div class="table-panel" id="tablePanel"></div>
     </section>
 
@@ -103,22 +112,34 @@
       <h2>How Clusters Are Built</h2>
       <div class="method-grid">
         <div class="method-card">
+          <h3>Cluster Method</h3>
+          <p> DBSCAN is the method chosen to clusterize assets. It groups assets based on spatial proximity, using a search radius and a minimum number of nearby assets to identify candidate clusters.</p>
+        </div>
+        <div class="method-card">
           <h3>DBSCAN Parameters</h3>
-          <p>DBSCAN uses a search radius in miles and a minimum nearby-asset threshold. A smaller radius captures compact local nodes; a higher threshold keeps only denser concentrations.</p>
+          <p> DBSCAN uses a search radius in miles and a minimum nearby-asset threshold. A smaller radius captures compact local nodes; a higher threshold keeps only denser concentrations.</p>
         </div>
         <div class="method-card">
           <h3>Anchor Filtering</h3>
           <p>The anchor-filtered view retains clusters containing at least one Big 5 firm, university or college, or DoD lab. The all-clusters view keeps every DBSCAN cluster.</p>
         </div>
-        <div class="method-card">
-          <h3>Static Data</h3>
-          <p>This site reads precomputed JSON files generated from the clustering pipeline. It does not rerun Python or recluster live in the browser.</p>
-        </div>
+      </div>
+      <div class="method-reference">
+        <h3>Key Dashboard Definitions</h3>
+        <table>
+          <thead><tr><th>Concept</th><th>How to Read It</th><th>How It Is Created</th></tr></thead>
+          <tbody>
+            <tr><td>Typology</td><td>A simple cluster label based on anchor mix.</td><td>Counts Big 5 firms, universities/colleges, and DoD labs inside each cluster, then assigns labels such as company-led, university-led, lab-linked, or multi-anchor.</td></tr>
+            <tr><td>Structure</td><td>How concentrated the cluster is around its leading organization.</td><td>Uses the top organization's allocation share: 80%+ highly concentrated, 60-79% concentrated, 35-59% moderately concentrated, below 35% diversified.</td></tr>
+            <tr><td>Leading Sector</td><td>The largest defense sector represented in the cluster.</td><td>Sums asset allocations across semicolon-separated sector labels and keeps the sector with the highest allocation total.</td></tr>
+            <tr><td>Leading Activity / Technology</td><td>The largest award-level activity or technology for the cluster.</td><td>Uses award-level profiles and reports the category with the largest share of total cluster award allocations.</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=20260625h"></script>
 </body>
 </html>
