@@ -411,9 +411,62 @@ async function selectMetroByName(name) {
   if (row) await selectMetro(row);
 }
 
+// Some source records carry the wrong metro label (e.g. a Coppell, TX firm
+// tagged as San Diego). Those points wreck the map extent and inflate totals,
+// so they are set aside when a metro loads. An asset is out of metro when it
+// is not clustered and either lies more than OUT_OF_METRO_MILES from the
+// metro's median point, or sits in a state the metro name does not list and
+// more than WRONG_STATE_MILES away (state codes alone have typos, and
+// cross-border neighbors like Whiteford, MD for York, PA are legitimate).
+const OUT_OF_METRO_MILES = 200;
+const WRONG_STATE_MILES = 75;
+
+function metroStates(name) {
+  const tail = String(name || "").split(",").pop() || "";
+  return new Set(tail.trim().split("-").map(item => item.trim()).filter(item => /^[A-Z]{2}$/.test(item)));
+}
+
+function assetState(asset) {
+  if (asset.state_code) return String(asset.state_code).trim().toUpperCase();
+  const match = String(asset.city || "").match(/,\s*([A-Z]{2})\s*$/);
+  return match ? match[1] : "";
+}
+
+function median(values) {
+  const sorted = values.slice().sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function splitOutOfMetroAssets(msa) {
+  const assets = msa.assets || [];
+  const states = metroStates(msa.metro_area_std);
+  if (!states.size || !assets.length) return { kept: assets, removed: [] };
+  const located = assets.filter(a => Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lon)));
+  if (!located.length) return { kept: assets, removed: [] };
+  const lat0 = median(located.map(a => Number(a.lat)));
+  const lon0 = median(located.map(a => Number(a.lon)));
+  const kept = [];
+  const removed = [];
+  assets.forEach(asset => {
+    const clustered = Number(asset.dbscan_all_cluster_id) >= 0 || Number(asset.dbscan_anchor_filtered_cluster_id) >= 0;
+    const st = assetState(asset);
+    const lat = Number(asset.lat), lon = Number(asset.lon);
+    const miles = Number.isFinite(lat) && Number.isFinite(lon) ? haversineMiles(lat0, lon0, lat, lon) : 0;
+    const far = miles > OUT_OF_METRO_MILES;
+    const wrongState = st && !states.has(st) && miles > WRONG_STATE_MILES;
+    (!clustered && (far || wrongState) ? removed : kept).push(asset);
+  });
+  return { kept, removed };
+}
+
 async function selectMetro(row) {
   state.selectedClusterId = null;
-  state.msa = await loadJson(`./data/msa/${row.slug}.json`);
+  const msa = await loadJson(`./data/msa/${row.slug}.json`);
+  const { kept, removed } = splitOutOfMetroAssets(msa);
+  msa.assets = kept;
+  state.outOfMetro = removed;
+  state.msa = msa;
   renderAll();
 }
 
@@ -438,11 +491,20 @@ function renderMetrics() {
     `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
 }
 
+function outOfMetroNote() {
+  const removed = state.outOfMetro || [];
+  if (!removed.length) return "";
+  const names = removed.slice(0, 3).map(a => `${a.organization_name || "Unknown"} (${a.city || assetState(a) || "unknown location"})`).join("; ");
+  const more = removed.length > 3 ? ` and ${fmt.n(removed.length - 3)} more` : "";
+  return `<br><b>${fmt.n(removed.length)} ${removed.length === 1 ? "asset" : "assets"} located outside the metro ${removed.length === 1 ? "is" : "are"} hidden</b> from the map and totals: ${escapeHtml(names)}${more}.`;
+}
+
 function renderParameters() {
   const summary = state.msa.summary?.[0] || {};
   document.getElementById("parameterCard").innerHTML = `
     Search radius <b>${Number(summary.eps_miles || 0).toFixed(2)} miles</b> · minimum nearby assets <b>${fmt.n(summary.min_samples)}</b>.
     A cluster appears when enough assets sit within the search radius, regardless of asset type.
+    ${outOfMetroNote()}
   `;
 }
 
@@ -600,7 +662,7 @@ function renderProfile() {
       <p class="selstrip">${escapeHtml(viewLabel())} · metro summary</p>
       <div class="keyfigs">
         <div><div class="v acc">${fmt.n(clusters.length)}</div><div class="l">Clusters</div></div>
-        <div><div class="v">${fmt.n(summary.asset_count)}</div><div class="l">Assets in metro</div></div>
+        <div><div class="v">${fmt.n(state.msa.assets.length)}</div><div class="l">Assets in metro</div></div>
         <div><div class="v">${fmt.n(clusteredCount)}</div><div class="l">Assets in clusters</div></div>
         <div><div class="v">${fmt.usd(totalAlloc)}</div><div class="l">Allocations in clusters</div></div>
       </div>
