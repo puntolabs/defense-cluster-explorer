@@ -8,16 +8,23 @@ const state = {
   currentTab: "clusters",
 };
 
+// Palette shared with The National Security Economy dashboard (see styles.css).
 const COLORS = {
-  tl: "#f28e2b",
-  noise: "#7e91ad",
-  clustered: "#6f7479",
-  boundary: "#f0f6ff",
-  big5: "#2ca02c",
-  university: "#f28e2b",
-  dod: "#edc948",
-  military: "#7f8c8d",
+  selected: "#8E6410",
+  noise: "#A9A69B",
+  clustered: "#4E7FAE",
+  boundary: "#15181C",
+  big5: "#1E63A8",
+  university: "#2E8466",
+  dod: "#8E6410",
+  military: "#5F656C",
+  ink: "#15181C",
 };
+
+// Open basemap: OpenFreeMap vector tiles (OpenStreetMap data, no API key, no
+// commercial license) rendered by MapLibre GL inside Leaflet.
+const BASEMAP_STYLE = "https://tiles.openfreemap.org/styles/positron";
+const BASEMAP_ATTRIBUTION = '<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> &copy; <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>';
 
 const fmt = {
   n: value => Number(value || 0).toLocaleString("en-US"),
@@ -410,6 +417,10 @@ async function selectMetro(row) {
   renderAll();
 }
 
+function viewLabel() {
+  return state.clusterView === "anchor" ? "Anchor-filtered clusters" : "All DBSCAN clusters";
+}
+
 function renderMetrics() {
   const assets = mapVisibleAssets();
   const clusters = getClusters();
@@ -420,7 +431,9 @@ function renderMetrics() {
   document.getElementById("mAnchors").textContent = fmt.n(assets.filter(a => a.is_anchor_record === true).length);
   document.getElementById("mOrgs").textContent = fmt.n(new Set(assets.map(a => a.organization_name).filter(Boolean)).size);
   document.getElementById("mAlloc").textContent = fmt.usd(assets.reduce((sum, a) => sum + Number(a.estimated_annual_allocations_usd || 0), 0));
-  const viewLabel = state.clusterView === "anchor" ? "anchor-filtered clusters" : "all DBSCAN clusters";
+  document.getElementById("mapTitle").textContent = `Defense Asset Clusters · ${state.msa.metro_area_std}`;
+  document.getElementById("mapLens").textContent = viewLabel();
+  document.getElementById("s2Title").textContent = `Cluster Tables · ${state.msa.metro_area_std}`;
   document.getElementById("regionalOverviewText").textContent =
     `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
 }
@@ -428,10 +441,8 @@ function renderMetrics() {
 function renderParameters() {
   const summary = state.msa.summary?.[0] || {};
   document.getElementById("parameterCard").innerHTML = `
-    <strong>${escapeHtml(state.msa.metro_area_std)}</strong><br>
-    Search radius: <strong>${Number(summary.eps_miles || 0).toFixed(2)} miles</strong>
-    &nbsp; | &nbsp; Minimum nearby assets: <strong>${fmt.n(summary.min_samples)}</strong><br>
-    <span>Clusters are formed from spatial proximity: a group appears when enough assets are located within the search radius, regardless of asset type.</span>
+    Search radius <b>${Number(summary.eps_miles || 0).toFixed(2)} miles</b> · minimum nearby assets <b>${fmt.n(summary.min_samples)}</b>.
+    A cluster appears when enough assets sit within the search radius, regardless of asset type.
   `;
 }
 
@@ -439,7 +450,7 @@ function renderScorecards() {
   const clusters = getClusters().slice().sort((a, b) => Number(b.allocations_usd || 0) - Number(a.allocations_usd || 0));
   const wrap = document.getElementById("scorecards");
   if (!clusters.length) {
-    wrap.innerHTML = `<div class="scorecard">No clusters available for this view.</div>`;
+    wrap.innerHTML = `<div class="scorecard none">No clusters available for this view. Try “All DBSCAN clusters”.</div>`;
     return;
   }
   wrap.innerHTML = clusters.map(cluster => {
@@ -451,16 +462,20 @@ function renderScorecards() {
     const active = state.selectedClusterId === id ? " active" : "";
     return `
       <article class="scorecard${active}" data-cluster-id="${id}">
-        <div class="score-top"><span class="score-id">Cluster ${display}</span><span>${fmt.usd(cluster.allocations_usd)}</span></div>
-        <div class="score-indicators">${indicators.map(i => `<span class="pill">${escapeHtml(i)}</span>`).join("") || `<span class="pill">${escapeHtml(allocationStructure(cluster))}</span>`}</div>
+        <div class="score-top"><span class="score-id">Cluster ${display}</span><span class="score-alloc">${fmt.usd(cluster.allocations_usd)}</span></div>
+        <div class="score-indicators">${indicators.map(i => `<span class="tag">${escapeHtml(i)}</span>`).join("") || `<span class="tag">${escapeHtml(allocationStructure(cluster))}</span>`}</div>
+        <div class="score-figs">
+          <div><div class="v">${fmt.n(cluster.asset_count)}</div><div class="l">Assets</div></div>
+          <div><div class="v">${fmt.n(cluster.unique_orgs)}</div><div class="l">Orgs</div></div>
+          <div><div class="v">${fmt.n(cluster.anchor_record_count)}</div><div class="l">Anchors</div></div>
+        </div>
         <div class="score-stats">
-          <strong>${fmt.n(cluster.asset_count)}</strong> assets · <strong>${fmt.n(cluster.unique_orgs)}</strong> orgs · <strong>${fmt.n(cluster.anchor_record_count)}</strong> anchors<br>
-          Typology: <strong>${escapeHtml(clusterTypology(cluster))}</strong><br>
-          Top anchors: <strong>${escapeHtml(anchorNames)}</strong><br>
-          Leading sector: <strong>${escapeHtml(leadingSector(cluster))}</strong><br>
-          Leading org share: <strong>${fmt.pct(cluster.top_org_allocation_share)}</strong><br>
-          Top activity: <strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "activity")))}</strong><br>
-          Top technology: <strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "technology")))}</strong>
+          ${drow("Typology", clusterTypology(cluster))}
+          ${drow("Top anchors", anchorNames)}
+          ${drow("Lead sector", leadingSector(cluster))}
+          ${drow("Leader share", fmt.pct(cluster.top_org_allocation_share))}
+          ${drow("Top activity", firstProfileLabel(topProfileText(cluster, "activity")))}
+          ${drow("Top tech", firstProfileLabel(topProfileText(cluster, "technology")))}
         </div>
       </article>
     `;
@@ -470,39 +485,56 @@ function renderScorecards() {
   });
 }
 
-function renderMap() {
+function addBasemap(map) {
+  const hasWebGL = (() => {
+    try {
+      const canvas = document.createElement("canvas");
+      return !!(canvas.getContext("webgl2") || canvas.getContext("webgl"));
+    } catch (error) {
+      return false;
+    }
+  })();
+  if (L.maplibreGL && hasWebGL) {
+    L.maplibreGL({ style: BASEMAP_STYLE, attribution: BASEMAP_ATTRIBUTION, interactive: false }).addTo(map);
+  } else {
+    // No WebGL: points and boundaries still draw on the plain background.
+    map.attributionControl.addAttribution("Basemap unavailable (WebGL required)");
+  }
+}
+
+function renderMap({ fit = true } = {}) {
   if (!state.map) {
-    state.map = L.map("clusterMap", { zoomControl: true, preferCanvas: true });
-    L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", {
-      attribution: "&copy; OpenStreetMap contributors &copy; CARTO",
-      subdomains: "abcd",
-      maxZoom: 19,
-    }).addTo(state.map);
+    state.map = L.map("clusterMap", { zoomControl: true, preferCanvas: true, scrollWheelZoom: true });
+    addBasemap(state.map);
   }
   state.layers.forEach(layer => layer.remove());
   state.layers = [];
   const assets = mapVisibleAssets();
   const bounds = [];
   const col = clusterColumn();
-  assets.forEach(asset => {
+  // Draw background points first so anchors stay on top.
+  const ordered = assets.slice().sort((a, b) => {
+    const rank = x => (realAnchor(x) || x.asset_subtype === "Military Bases") ? 2 : Number(x[col]) >= 0 ? 1 : 0;
+    return rank(a) - rank(b);
+  });
+  ordered.forEach(asset => {
     const lat = Number(asset.lat), lon = Number(asset.lon);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     bounds.push([lat, lon]);
     const clustered = Number(asset[col]) >= 0;
     const isAnchor = realAnchor(asset) || asset.asset_subtype === "Military Bases";
     const marker = L.circleMarker([lat, lon], {
-      radius: isAnchor ? 7 : clustered ? 4 : 3,
-      color: isAnchor ? "#07182c" : assetColor(asset),
-      weight: isAnchor ? 1.3 : 0,
+      radius: isAnchor ? 6.5 : clustered ? 3.6 : 2.8,
+      color: isAnchor ? "#FFFFFF" : assetColor(asset),
+      weight: isAnchor ? 1.6 : 0,
       fillColor: assetColor(asset),
-      fillOpacity: isAnchor ? .95 : clustered ? .72 : .35,
-      opacity: .95,
+      fillOpacity: isAnchor ? 1 : clustered ? .8 : .55,
+      opacity: 1,
     }).bindPopup(`
+      <span class="pk">${escapeHtml(displayAssetCategory(asset))}</span>
       <strong>${escapeHtml(asset.organization_name || "Unknown")}</strong><br>
-      ${escapeHtml(asset.city || "")} ${escapeHtml(asset.state_code || "")}<br>
-      ${escapeHtml(asset.asset_type || "")} · ${escapeHtml(asset.asset_subtype || "")}<br>
-      Cluster: ${asset[col] ?? -1}<br>
-      Allocations: ${fmt.usd(asset.estimated_annual_allocations_usd)}
+      ${escapeHtml(asset.city || "")}<br>
+      ${clustered ? `Cluster ${escapeHtml(asset[col])}` : "Not clustered"} · ${fmt.usd(asset.estimated_annual_allocations_usd)}
     `).addTo(state.map);
     state.layers.push(marker);
   });
@@ -510,37 +542,74 @@ function renderMap() {
     const lat = Number(cluster.lat_centroid), lon = Number(cluster.lon_centroid);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const id = Number(cluster.node_id ?? cluster.cluster_id);
+    const selected = state.selectedClusterId === id;
     const circle = L.circle([lat, lon], {
       radius: clusterRadiusMiles(cluster) * 1609.344,
-      color: state.selectedClusterId === id ? COLORS.tl : COLORS.boundary,
-      weight: state.selectedClusterId === id ? 3 : 2,
-      fill: false,
-      opacity: .82,
+      color: selected ? COLORS.selected : COLORS.boundary,
+      weight: selected ? 3 : 1.6,
+      dashArray: selected ? null : "5 4",
+      fill: selected,
+      fillColor: COLORS.selected,
+      fillOpacity: .06,
+      opacity: .9,
     }).on("click", () => selectCluster(id)).addTo(state.map);
-    const label = L.divIcon({ className: "cluster-label", html: `<div style="background:#f0f6ff;color:#07182c;border:1px solid #07182c;padding:2px 6px;font-weight:800;">${cluster.display_cluster_id ?? id}</div>` });
-    const labelMarker = L.marker([lat, lon], { icon: label, interactive: false }).addTo(state.map);
+    const label = L.divIcon({
+      className: `cluster-label${selected ? " sel" : ""}`,
+      html: `<div>${escapeHtml(cluster.display_cluster_id ?? id)}</div>`,
+      iconSize: [0, 0],
+    });
+    const labelMarker = L.marker([lat, lon], { icon: label, interactive: false, zIndexOffset: 1000 }).addTo(state.map);
     state.layers.push(circle, labelMarker);
   });
+  if (!fit) return;
   if (state.msa.map_bounds?.length === 4) {
     const [lonMin, latMin, lonMax, latMax] = state.msa.map_bounds.map(Number);
     state.map.fitBounds([[latMin, lonMin], [latMax, lonMax]], { padding: [24, 24] });
   } else if (bounds.length) {
-    state.map.fitBounds(bounds, { padding: [24, 24] });
+    state.map.fitBounds(bounds, { padding: [24, 24], maxZoom: 12 });
   }
 }
 
 function selectCluster(id) {
   state.selectedClusterId = id;
   renderScorecards();
-  renderMap();
+  renderMap({ fit: false });
   renderProfile();
+}
+
+function drow(label, value) {
+  return `<div class="drow"><span class="k">${escapeHtml(label)}</span><span class="v">${escapeHtml(value)}</span></div>`;
+}
+
+function arows(items, labelKey, emptyText) {
+  if (!items.length) return `<p class="empty">${escapeHtml(emptyText)}</p>`;
+  return items.map(item => `<div class="arow"><span>${escapeHtml(item.organization)}<em>${escapeHtml(item[labelKey])}</em></span><span class="n">${fmt.usd(item.allocations)}</span></div>`).join("");
 }
 
 function renderProfile() {
   const panel = document.getElementById("profilePanel");
   const cluster = getClusters().find(c => Number(c.node_id ?? c.cluster_id) === state.selectedClusterId);
   if (!cluster) {
-    panel.innerHTML = `<div class="panel-hint">Select a cluster on the map or scorecards to preview its profile.</div>`;
+    const clusters = getClusters().slice().sort((a, b) => Number(b.allocations_usd || 0) - Number(a.allocations_usd || 0));
+    const summary = state.msa?.summary?.[0] || {};
+    const clusteredCount = state.clusterView === "anchor" ? summary.anchor_filtered_clustered_asset_count : summary.all_dbscan_clustered_asset_count;
+    const totalAlloc = clusters.reduce((sum, c) => sum + Number(c.allocations_usd || 0), 0);
+    const lead = clusters[0];
+    panel.innerHTML = `
+      <div class="cardhead"><h2>${escapeHtml(state.msa?.metro_area_std || "Select a metro")}</h2></div>
+      <p class="selstrip">${escapeHtml(viewLabel())} · metro summary</p>
+      <div class="keyfigs">
+        <div><div class="v acc">${fmt.n(clusters.length)}</div><div class="l">Clusters</div></div>
+        <div><div class="v">${fmt.n(summary.asset_count)}</div><div class="l">Assets in metro</div></div>
+        <div><div class="v">${fmt.n(clusteredCount)}</div><div class="l">Assets in clusters</div></div>
+        <div><div class="v">${fmt.usd(totalAlloc)}</div><div class="l">Allocations in clusters</div></div>
+      </div>
+      <ul class="keybul">
+        ${lead ? `<li><b>Cluster ${escapeHtml(lead.display_cluster_id ?? lead.node_id)}</b> is the largest, with ${fmt.usd(lead.allocations_usd)} across ${fmt.n(lead.asset_count)} assets — a ${escapeHtml(clusterTypology(lead).toLowerCase())}.</li>` : `<li>No clusters meet the thresholds in this view.</li>`}
+        <li><b>${fmt.n(summary.anchor_record_count)}</b> anchor records (Big 5 firms, universities/colleges, DoD labs) in the metro.</li>
+      </ul>
+      <p class="cta">Select a cluster on the map or in the scorecards to open its profile.</p>
+    `;
     return;
   }
   const display = cluster.display_cluster_id ?? state.selectedClusterId;
@@ -548,22 +617,27 @@ function renderProfile() {
   const anchors = topAnchors(cluster, 5);
   const techFirms = techFirmSummary(cluster, 5);
   panel.innerHTML = `
-    <div class="profile-title">Cluster ${display}</div>
-    <div class="profile-row"><span>Assets</span><strong>${fmt.n(cluster.asset_count)}</strong></div>
-    <div class="profile-row"><span>Organizations</span><strong>${fmt.n(cluster.unique_orgs)}</strong></div>
-    <div class="profile-row"><span>Allocations</span><strong>${fmt.usd(cluster.allocations_usd)}</strong></div>
-    <div class="profile-row"><span>Anchors</span><strong>${fmt.n(cluster.anchor_record_count)}</strong></div>
-    <div class="profile-row"><span>Typology</span><strong>${escapeHtml(clusterTypology(cluster))}</strong></div>
-    <div class="profile-row"><span>Leading sector</span><strong>${escapeHtml(leadingSector(cluster))}</strong></div>
-    <div class="profile-row"><span>Structure</span><strong>${allocationStructure(cluster)}</strong></div>
-    <div class="profile-row"><span>Top activity</span><strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "activity")))}</strong></div>
-    <div class="profile-row"><span>Top technology</span><strong>${escapeHtml(firstProfileLabel(topProfileText(cluster, "technology")))}</strong></div>
-    <h3 class="block-title">Top Anchors</h3>
-    ${anchors.length ? anchors.map(a => `<div class="profile-row"><span>${escapeHtml(a.type)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("") : `<p style="color:var(--tm)">No anchors available in this cluster.</p>`}
-    <h3 class="block-title">Top Assets</h3>
-    ${assets.map(a => `<div class="profile-row"><span>${escapeHtml(a.type)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("")}
-    <h3 class="block-title">Technology-Oriented Firms</h3>
-    ${techFirms.length ? techFirms.map(a => `<div class="profile-row"><span>${escapeHtml(a.group)}</span><strong>${escapeHtml(a.organization)}<br>${fmt.usd(a.allocations)}</strong></div>`).join("") : `<p style="color:var(--tm)">No technology-oriented firm group available in this cluster.</p>`}
+    <div class="cardhead"><h2>Cluster ${escapeHtml(display)}</h2><span class="sub">${escapeHtml(clusterTypology(cluster))}</span></div>
+    <p class="selstrip">${escapeHtml(state.msa.metro_area_std)} · ${escapeHtml(viewLabel())}</p>
+    <div class="keyfigs">
+      <div><div class="v acc">${fmt.usd(cluster.allocations_usd)}</div><div class="l">Allocations</div></div>
+      <div><div class="v">${fmt.n(cluster.asset_count)}</div><div class="l">Assets</div></div>
+      <div><div class="v">${fmt.n(cluster.unique_orgs)}</div><div class="l">Organizations</div></div>
+      <div><div class="v">${fmt.n(cluster.anchor_record_count)}</div><div class="l">Anchors</div></div>
+    </div>
+    <p class="scLab">Profile</p>
+    <div class="pblk">
+      ${drow("Leading sector", leadingSector(cluster))}
+      ${drow("Structure", `${allocationStructure(cluster)} (${fmt.pct(cluster.top_org_allocation_share)})`)}
+      ${drow("Top activity", firstProfileLabel(topProfileText(cluster, "activity")))}
+      ${drow("Top technology", firstProfileLabel(topProfileText(cluster, "technology")))}
+    </div>
+    <p class="scLab">Top Anchors</p>
+    <div class="pblk">${arows(anchors, "type", "No anchors in this cluster.")}</div>
+    <p class="scLab">Top Assets</p>
+    <div class="pblk">${arows(assets, "type", "No assets.")}</div>
+    <p class="scLab">Technology-Oriented Firms</p>
+    <div class="pblk">${arows(techFirms, "group", "No technology-oriented firm group in this cluster.")}</div>
   `;
 }
 
@@ -647,7 +721,7 @@ function tableHtml(headers, rows) {
     const obj = typeof header === "string" ? { label: header, title: "" } : header;
     return `<th${obj.title ? ` class="has-tooltip" data-tooltip="${escapeHtml(obj.title)}"` : ""}>${escapeHtml(obj.label)}</th>`;
   }).join("");
-  return `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((cell, idx) => `<td class="${idx > 0 && idx < 5 ? "num" : ""}">${escapeHtml(cell ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
+  return `<table><thead><tr>${head}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((cell, idx) => `<td class="${idx > 0 && /^[-$\d.,%KMB ]+$/.test(String(cell ?? "")) ? "num" : ""}">${escapeHtml(cell ?? "—")}</td>`).join("")}</tr>`).join("")}</tbody></table>`;
 }
 
 function tableDefinitionsHtml(headers) {
@@ -677,10 +751,18 @@ function escapeHtml(value) {
 }
 
 function bindEvents() {
+  document.querySelectorAll(".railnav button").forEach(button => {
+    button.addEventListener("click", () => {
+      document.querySelectorAll(".railnav button").forEach(b => b.setAttribute("aria-current", String(b === button)));
+      document.querySelectorAll(".sec").forEach(sec => sec.classList.toggle("on", sec.id === button.dataset.sec));
+      window.scrollTo(0, 0);
+      if (button.dataset.sec === "s1" && state.map) state.map.invalidateSize();
+    });
+  });
   document.querySelectorAll(".seg").forEach(button => {
     button.addEventListener("click", () => {
-      document.querySelectorAll(".seg").forEach(b => b.classList.remove("active"));
-      button.classList.add("active");
+      document.querySelectorAll(".seg").forEach(b => b.classList.remove("on"));
+      button.classList.add("on");
       state.clusterView = button.dataset.view;
       state.selectedClusterId = null;
       renderAll();
@@ -689,8 +771,8 @@ function bindEvents() {
   document.getElementById("showNoise").addEventListener("change", renderAll);
   document.querySelectorAll(".tab").forEach(button => {
     button.addEventListener("click", () => {
-      document.querySelectorAll(".tab").forEach(b => b.classList.remove("active"));
-      button.classList.add("active");
+      document.querySelectorAll(".tab").forEach(b => b.classList.remove("on"));
+      button.classList.add("on");
       state.currentTab = button.dataset.tab;
       renderTable();
     });
@@ -705,5 +787,5 @@ async function init() {
 }
 
 init().catch(error => {
-  document.body.insertAdjacentHTML("afterbegin", `<div style="padding:16px;background:#e8655a;color:white">${escapeHtml(error.message)}</div>`);
+  document.querySelector(".main").insertAdjacentHTML("afterbegin", `<div class="errorbar">${escapeHtml(error.message)}</div>`);
 });
