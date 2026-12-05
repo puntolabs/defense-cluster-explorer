@@ -3,23 +3,23 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Defense Cluster Explorer</title>
-  <meta name="description" content="Explore precomputed U.S. metro defense asset clusters, anchors, technologies, activities, and award profiles.">
+  <title>National Security Cluster Explorer</title>
+  <meta name="description" content="Explore precomputed U.S. metro defense, energy and space asset clusters (DoD, DOE and NASA): anchors, jobs, technologies, activities and award profiles.">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="">
-  <link rel="stylesheet" href="./styles.css?v=20261128b">
+  <link rel="stylesheet" href="./styles.css?v=20261205h">
 </head>
 <body>
 <div class="shell">
   <aside class="rail">
     <div class="wordmark">
-      <p class="a">Work in progress · draft</p>
-      <p class="b">Defense<br>Cluster Explorer</p>
-      <p class="d">Geographic asset concentrations within U.S. metros</p>
-      <p class="c">Defense activity is not only distributed across metros, it also concentrates within them. This dashboard maps defense-related assets to show where regional defense ecosystems emerge: where primes, suppliers, universities, DoD labs and technology-oriented firms co-locate.</p>
+      <p class="a">December 2026 · draft</p>
+      <p class="b">National Security<br>Cluster Explorer</p>
+      <p class="d">Where national security capacity concentrates within U.S. metros</p>
+      <p class="c">The national security economy concentrates across metros and also within them. Federal spending on defense, energy and space (DoD, DOE and NASA) reaches firms, universities, laboratories and military installations that tend to locate near one another, and it is in those concentrations that a region's capacity to produce, to innovate and to sustain is densest. This dashboard maps them inside each metro: which assets form each cluster, what anchors it and what it specializes in, so regional leaders can see where to convene, engage suppliers and invest.</p>
     </div>
     <nav class="railnav">
       <button type="button" data-sec="s1" aria-current="true"><span class="n">01</span> Explore a Metro</button>
@@ -28,7 +28,7 @@
     </nav>
     <div class="railfoot">
       <p><b>Punto Labs</b></p>
-      <p style="margin-top:10px"><span id="statMetros">—</span> metros with geocoded assets<br><span id="statAnchorClusters">—</span> anchor-filtered clusters<br><span id="statAssets">—</span> mapped facilities</p>
+      <p style="margin-top:10px"><span id="statMetros">—</span> metropolitan areas<br><span id="statAnchorClusters">—</span> DBSCAN clusters<br><span id="statAssets">—</span> mapped facilities</p>
     </div>
   </aside>
 
@@ -39,13 +39,14 @@
       <div class="sechead wide">
         <div>
           <p class="kick">Section 01 · Explore a Metro</p>
-          <h1>Where Defense Assets Concentrate Within a Metro</h1>
+          <h1>Where National Security Assets Concentrate Within a Metro</h1>
           <p class="secsub">Select a metro to see its spatial clusters, who anchors them, and what each one specializes in.</p>
           <details class="intro">
             <summary>About this dashboard</summary>
             <div class="introbody">
-              <p>By identifying where primes, suppliers, universities, DoD labs and technology-oriented firms co-locate, the tool helps policymakers and regional leaders spot opportunities for convening, corridor-building, supplier engagement, partnerships and targeted place-based investment.</p>
-              <p>Use the cluster view to compare anchor-filtered nodes — which keep clusters with at least one Big 5 firm, university/college or DoD lab — against every spatial cluster DBSCAN finds.</p>
+              <p>By identifying where primes, suppliers, research universities, federal labs, military installations and technology-oriented firms co-locate, the tool helps policymakers and regional leaders spot opportunities for convening, corridor-building, supplier engagement, partnerships and targeted place-based investment.</p>
+              <p>Use the cluster view to compare anchor-filtered nodes — which keep clusters with at least one anchor: a major contractor, research university, federal research center or government installation — against every spatial cluster DBSCAN finds.</p>
+              <p>Dollars are USAspending awards from DoD, DOE and NASA, annual average FY2024–FY2025, shown combined with the split by department beside them.</p>
             </div>
           </details>
         </div>
@@ -64,14 +65,21 @@
       <div class="controlbar">
         <div class="cgroup">
           <span class="tlab">Cluster View</span>
-          <button class="tbtn seg on" type="button" data-view="anchor">Anchor-filtered clusters</button>
-          <button class="tbtn seg" type="button" data-view="all">All DBSCAN clusters</button>
-          <button class="tip" type="button" aria-label="About the cluster views">i<span class="tipbox"><span class="tt">Two ways to read the same points.</span><span class="tb"><b>Anchor-filtered</b> — keeps only clusters containing at least one Big 5 firm, university/college or DoD lab.</span><span class="tb"><b>All DBSCAN clusters</b> — every spatial concentration that meets the radius and minimum-asset thresholds.</span></span></button>
+          <button class="tbtn seg" type="button" data-view="anchor">Anchor-filtered clusters</button>
+          <button class="tbtn seg on" type="button" data-view="all">All DBSCAN clusters</button>
+          <button class="tip" type="button" aria-label="About the cluster views">i<span class="tipbox"><span class="tt">Two ways to read the same points.</span><span class="tb"><b>Anchor-filtered</b> — keeps only clusters containing at least one anchor: a major contractor ($100M+ a year), research university ($25M+ or R1), federal research center or government installation.</span><span class="tb"><b>All DBSCAN clusters</b> — every spatial concentration that meets the radius and minimum-asset thresholds.</span></span></button>
         </div>
         <span class="tsep"></span>
         <div class="cgroup">
           <span class="tlab">Layers</span>
           <label class="pill check"><input type="checkbox" id="showNoise" checked> Non-clustered assets</label>
+          <label class="pill select" id="jobsControl" hidden>Jobs
+            <select id="jobsLayer" aria-label="Jobs layer">
+              <option value="off">Off</option>
+              <option value="jobs">Jobs by area, 2024</option>
+              <option value="growth">Change 2019–2024</option>
+            </select>
+          </label>
         </div>
       </div>
 
@@ -85,21 +93,14 @@
           <div class="cardhead">
             <div class="chtitle">
               <h2 id="mapTitle">Defense Asset Clusters</h2>
-              <p class="chsub" id="mapLens">Anchor-filtered clusters</p>
+              <p class="chsub" id="mapLens">All DBSCAN clusters</p>
             </div>
             <span class="acts"><span class="sub">click a cluster to profile it</span></span>
           </div>
           <div class="mapbody">
             <div id="clusterMap"></div>
-            <div class="maplegend">
-              <span><i class="dot clustered"></i>Clustered asset</span>
-              <span><i class="dot noise"></i>Non-clustered</span>
-              <span><i class="ring-ico"></i>Cluster boundary</span>
-              <span><i class="dot big5"></i>Big 5</span>
-              <span><i class="dot dod"></i>DoD Lab</span>
-              <span><i class="dot uni"></i>University / College</span>
-              <span><i class="dot mil"></i>Military Base</span>
-            </div>
+            <div class="maplegend" id="mapLegend"></div>
+            <div class="maplegend jobslegend" id="jobsLegend" hidden></div>
           </div>
         </div>
 
@@ -113,17 +114,17 @@
         <div><dt>Clusters shown</dt><dd id="mClusters">—</dd></div>
         <div><dt>Anchors shown</dt><dd id="mAnchors">—</dd></div>
         <div><dt>Organizations</dt><dd id="mOrgs">—</dd></div>
-        <div><dt>Allocations</dt><dd id="mAlloc">—</dd></div>
+        <div><dt id="mAllocLabel">Allocations</dt><dd id="mAlloc">—</dd></div>
       </dl>
       <p class="tnote" id="regionalOverviewText"></p>
 
       <div class="blockhead">
         <h2 class="sh2">Cluster Scorecards</h2>
-        <p>Scale, anchor structure, leading sector, concentration and technology profile for each cluster, largest first.</p>
+        <p>Scale, anchor structure, department split, jobs, leading sector, concentration and technology profile for each cluster, largest first.</p>
       </div>
       <div class="scorecard-grid" id="scorecards"></div>
 
-      <p class="provnote">Assets are geocoded defense establishments: an organization at an address. Allocations are estimated annual amounts tied to each asset; activity and technology profiles come from award-level classification.</p>
+      <p class="provnote">Assets are geocoded establishments of the national security economy: an organization at an address. Allocations are estimated annual USAspending awards from DoD, DOE and NASA tied to each asset; activity and technology profiles come from award-level classification (technology shares cover only the dollars with a technology label). Jobs are all LODES jobs in the cluster area, not defense jobs; see the methodology for their limits.</p>
     </section>
 
     <!-- ================= S2 ================= -->
@@ -161,7 +162,7 @@
       <div class="lensgrid">
         <div class="lens">
           <div class="lh"><p class="t">Step 1</p><h3>Cluster Method</h3></div>
-          <div class="lb"><p>DBSCAN groups assets by spatial proximity, using a search radius and a minimum number of nearby assets to identify candidate clusters.</p></div>
+          <div class="lb"><p>DBSCAN groups assets by spatial proximity, using a search radius and a minimum number of nearby assets to identify candidate clusters. One run per metro pools DoD, DOE and NASA assets, plus labs, bases and other official-source assets, so places they share (Huntsville, Hampton Roads, Albuquerque) are not cut apart.</p></div>
         </div>
         <div class="lens">
           <div class="lh"><p class="t">Step 2</p><h3>DBSCAN Parameters</h3></div>
@@ -169,7 +170,7 @@
         </div>
         <div class="lens">
           <div class="lh"><p class="t">Step 3</p><h3>Anchor Filtering</h3></div>
-          <div class="lb"><p>The anchor-filtered view retains clusters containing at least one Big 5 firm, university or college, or DoD lab. The all-clusters view keeps every DBSCAN cluster.</p></div>
+          <div class="lb"><p>Anchors are the assets that pull others around them. The anchor-filtered view retains clusters containing at least one anchor (types below). The all-clusters view keeps every DBSCAN cluster.</p></div>
         </div>
       </div>
       <div class="card method-reference">
@@ -178,13 +179,32 @@
           <table>
             <thead><tr><th>Concept</th><th>How to Read It</th><th>How It Is Created</th></tr></thead>
             <tbody>
-              <tr><td>Typology</td><td>A simple cluster label based on anchor mix.</td><td>Counts Big 5 firms, universities/colleges, and DoD labs inside each cluster, then assigns labels such as company-led, university-led, lab-linked, or multi-anchor.</td></tr>
+              <tr><td>Allocations</td><td>DoD, DOE and NASA dollars, combined, with the split by department.</td><td>USAspending awards from the three departments, summed by facility (annual estimate). Subcontractor rows, bases and labs without their own awards carry $0 but still count as points. DHHS awards are left out.</td></tr>
+              <tr><td>Anchor: major contractor</td><td>A large production or integration site.</td><td>Firm facility with at least $100M a year from DoD, DOE and NASA. Being a Big 5 firm is not enough on its own.</td></tr>
+              <tr><td>Anchor: research university</td><td>A university with a large research base.</td><td>At least $25M a year, or Carnegie R1. Other universities and colleges are not anchors; they are drawn as the talent layer (hollow green points).</td></tr>
+              <tr><td>Anchor: federal research center</td><td>A public research institution.</td><td>DoD labs, FFRDCs, government-owned DOE national labs, UARCs, NASA centers and Manufacturing Innovation Institutes.</td></tr>
+              <tr><td>Anchor: government installation</td><td>A key government site.</td><td>Acquisition commands, covered depots, Army ammunition facilities, and military installations whose plant replacement value is at least $1B. Plant replacement value measures physical size only and is never added to allocations.</td></tr>
+              <tr><td>Multi-agency cluster (tag)</td><td>A cluster with real funding from more than one department.</td><td>At least two of DoD, DOE and NASA each hold 10% or more of the cluster's dollars.</td></tr>
+              <tr><td>Typology</td><td>A simple cluster label based on anchor mix.</td><td>Counts anchors by type inside each cluster, then assigns labels such as company-led, installation node, lab-university node or multi-anchor node.</td></tr>
               <tr><td>Structure</td><td>How concentrated the cluster is around its leading organization.</td><td>Uses the top organization's allocation share: 80%+ highly concentrated, 60-79% concentrated, 35-59% moderately concentrated, below 35% diversified.</td></tr>
-              <tr><td>Leading Sector</td><td>The largest defense sector represented in the cluster.</td><td>Sums asset allocations across semicolon-separated sector labels and keeps the sector with the highest allocation total.</td></tr>
-              <tr><td>Leading Activity / Technology</td><td>The largest award-level activity or technology for the cluster.</td><td>Uses award-level profiles and reports the category with the largest share of total cluster award allocations.</td></tr>
+              <tr><td>Leading Sector</td><td>The largest defense sector represented in the cluster.</td><td>Sums DoD + NASA dollars across each asset's sector labels and keeps the sector with the highest total. DOE dollars are left out because they carry no defense sector.</td></tr>
+              <tr><td>Leading Activity / Technology</td><td>The largest award-level activity or technology for the cluster.</td><td>Uses award-level profiles (USAspending DoD, DOE and NASA awards) and reports the category with the largest share of total cluster award allocations. About a third of award dollars carry a technology label, so technology shares describe that coded part.</td></tr>
+              <tr><td>Jobs in the cluster area</td><td>The employment base of the place, not defense jobs.</td><td>All jobs (LODES 8.5, workplace, all job types) in the census blocks whose internal point falls inside the cluster footprint: member points buffered by 0.25 mile. A block in two footprints goes to the cluster of the nearest asset, so no job counts twice.</td></tr>
+              <tr><td>Job growth</td><td>How fast the cluster area grew, and against its metro.</td><td>Percent and absolute change 2019–2024 and 2014–2024, and growth relative to the metro (cluster % minus metro %), which removes the metro-wide trend.</td></tr>
+              <tr><td>Fastest-growing cluster (tag)</td><td>The cluster area with the highest job growth in its metro.</td><td>Highest 2019–2024 growth within the metro, among clusters with at least 1,000 jobs in 2019, so small sites do not win on percentages. Only in metros with at least two such clusters.</td></tr>
             </tbody>
           </table>
         </div>
+      </div>
+      <div class="card method-reference">
+        <div class="cardhead"><h2>Limits of the Jobs Figures</h2></div>
+        <ul class="method-notes">
+          <li><b>No uniformed military.</b> LODES does not cover active-duty military, so clusters around bases understate their workforce. Federal civilian jobs are included (from OPM), except for some agencies left out for security reasons.</li>
+          <li><b>Noise in single blocks.</b> LODES adds noise to block values for confidentiality. Cluster totals are reliable; the jobs map should be read as a pattern, not block by block.</li>
+          <li><b>Compare within a metro.</b> Search radius and minimum assets differ by metro, so cluster sizes and jobs compare best inside one metro.</li>
+          <li><b>Years.</b> 2014, 2019 and 2024, all from the LODES 8.5 release on 2020 census blocks. Alaska (latest 2016, no 2019) and Michigan (latest 2021) have no 2024; their latest year is used and marked with *.</li>
+          <li><b>Jobs map.</b> Hexagons (H3, about 0.1 sq mi each) sum the jobs of the blocks inside the cluster footprints; footprints outline the area counted.</li>
+        </ul>
       </div>
       <p class="provnote">Basemap: <b>OpenFreeMap</b> vector tiles built from <b>OpenStreetMap</b> data (ODbL), rendered with MapLibre GL — open-source and free to use without an API key or commercial license.</p>
     </section>
@@ -196,6 +216,6 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin=""></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js" crossorigin=""></script>
-  <script src="./app.js?v=20261128b"></script>
+  <script src="./app.js?v=20261205h"></script>
 </body>
 </html>

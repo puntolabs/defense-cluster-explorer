@@ -327,3 +327,20 @@ th.has-tooltip:hover::after{display:block}
 }
 .pfoot b{color:var(--ink-2);font-weight:500}
 .errorbar{padding:12px 16px;background:var(--accent-soft);border:1px solid var(--accent-line);color:var(--accent-2);margin:16px 0;font-size:13px}
+
+/* Line 3: talent layer, jobs layer, tags and notes */
+.dot.talent{background:#fff;box-shadow:inset 0 0 0 1.6px var(--c-uni)}
+.pill.select{display:inline-flex;align-items:center;gap:7px;cursor:default}
+.pill.select select{font:inherit;font-size:12px;border:none;background:transparent;color:var(--ink);padding:0 2px;cursor:pointer}
+.pill.select:has(select:not([value="off"]):focus){border-color:var(--accent)}
+.pill.select select:disabled{color:var(--ink-3);cursor:not-allowed}
+.jobslegend{padding-top:4px}
+.jobslegend .jl-title{color:var(--ink-2);font-weight:600}
+.jobslegend .sw{display:inline-block;width:12px;height:9px}
+.fp-ico{display:inline-block;width:12px;height:9px;border:1.4px solid var(--ink)}
+.leaflet-popup-content .pd{font-size:11px;color:var(--ink-3)}
+.fnote{font-size:10.5px;color:var(--ink-3);margin:6px 14px 10px}
+.method-notes{margin:0;padding:12px 18px 14px 32px;font-size:12.5px;line-height:1.55;color:var(--ink-2)}
+.method-notes li{margin:0 0 6px}
+.method-notes b{color:var(--ink)}
+[hidden]{display:none !important}

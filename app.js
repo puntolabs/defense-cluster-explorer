@@ -1,11 +1,13 @@
 const state = {
   manifest: null,
   msa: null,
-  clusterView: "anchor",
+  clusterView: "all",
   selectedClusterId: null,
   map: null,
   layers: [],
   currentTab: "clusters",
+  jobsLayer: "off",
+  blocks: {},
 };
 
 // Palette shared with The National Security Economy dashboard (see styles.css).
@@ -18,8 +20,34 @@ const COLORS = {
   university: "#2E8466",
   dod: "#8E6410",
   military: "#5F656C",
+  talent: "#2E8466",
   ink: "#15181C",
 };
+
+// Line 3 anchor types (DoD + DOE + NASA run). Older data (v1) keeps its own labels.
+const ANCHOR_COLORS = {
+  "Major contractor": COLORS.big5,
+  "Research university": COLORS.university,
+  "Federal research center": COLORS.dod,
+  "Government installation": COLORS.military,
+  "Big 5 Firm": COLORS.big5,
+  "University / College": COLORS.university,
+  "DoD Lab": COLORS.dod,
+};
+
+// Jobs layer: sequential blues for jobs, diverging brown-teal for change.
+const JOBS_RAMP = ["#E4EDF5", "#B9CFE4", "#86ACD0", "#4E7FAE", "#2A5A8A", "#163A5F"];
+const GROWTH_RAMP = ["#8C510A", "#D8B365", "#F2EBD9", "#9FD3C7", "#35978F", "#01665E"];
+const GROWTH_BREAKS = [-0.25, -0.05, 0.05, 0.25, 0.5];
+
+function isLine3() {
+  return state.manifest?.data_version === "line3";
+}
+
+function allocLabel(short = false) {
+  if (!isLine3()) return "Allocations";
+  return short ? "DoD, DOE & NASA $" : "DoD, DOE and NASA allocations";
+}
 
 // Open basemap: OpenFreeMap vector tiles (OpenStreetMap data, no API key, no
 // commercial license) rendered by MapLibre GL inside Leaflet.
@@ -36,7 +64,47 @@ const fmt = {
     return `$${v.toFixed(0)}`;
   },
   pct: value => value == null || Number.isNaN(Number(value)) ? "—" : `${Math.round(Number(value) * 100)}%`,
+  spct: value => {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    const v = Number(value) * 100;
+    return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(Math.abs(v) < 10 ? 1 : 0)}%`;
+  },
+  pts: value => {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    const v = Math.round(Number(value) * 1000) / 10;
+    return `${v > 0 ? "+" : v < 0 ? "−" : ""}${Math.abs(v).toFixed(1)} pts`;
+  },
+  jobs: value => {
+    if (value == null || !Number.isFinite(Number(value))) return "—";
+    const v = Number(value);
+    if (Math.abs(v) >= 1e6) return `${(v / 1e6).toFixed(2)}M`;
+    if (Math.abs(v) >= 1e4) return `${(v / 1e3).toFixed(0)}K`;
+    if (Math.abs(v) >= 1e3) return `${(v / 1e3).toFixed(1)}K`;
+    return v.toFixed(0);
+  },
 };
+
+// Jobs year: 2024 for most states; Alaska and Michigan stop earlier (stored in jobs_latest_year).
+function jobsYear(row) {
+  const year = Number(row?.jobs_latest_year ?? row?.metro_jobs_latest_year);
+  return Number.isFinite(year) && year > 0 ? year : 2024;
+}
+
+function jobsLabel(row) {
+  const year = jobsYear(row);
+  return year === 2024 ? "2024" : `${year}*`;
+}
+
+function hasJobs(cluster) {
+  return cluster && cluster.jobs_latest != null;
+}
+
+function deptSplitText(row) {
+  if (row?.usd_dod == null) return "—";
+  const total = Number(row.usd_dod || 0) + Number(row.usd_doe || 0) + Number(row.usd_nasa || 0);
+  if (total <= 0) return "No awards";
+  return `DoD ${fmt.pct(row.usd_dod / total)} · DOE ${fmt.pct(row.usd_doe / total)} · NASA ${fmt.pct(row.usd_nasa / total)}`;
+}
 
 function slugify(value) {
   return String(value || "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "msa";
@@ -113,6 +181,7 @@ function realAnchor(asset) {
 
 function displayAssetCategory(asset) {
   if (realAnchor(asset)) return asset.anchor_type;
+  if (asset.talent_layer) return "University / college (talent)";
   const raw = asset.asset_subtype || asset.org_type_final || asset.asset_type || "Asset";
   const labels = {
     "The Big 5 Contractors": "Big 5 Firm",
@@ -120,15 +189,24 @@ function displayAssetCategory(asset) {
     "Universities": "University / College",
     "Colleges": "University / College",
     "Military Bases": "Military Base",
+    "Military and Defense Installations": "Military installation",
   };
   return labels[raw] || raw;
 }
 
+function isMilitaryBase(asset) {
+  return asset.asset_subtype === "Military Bases" || asset.org_type_final === "Military Bases";
+}
+
+// Drawn large on the map: anchors, and (v1 only) every military base.
+function drawnAsAnchor(asset) {
+  return realAnchor(asset) || (!isLine3() && isMilitaryBase(asset));
+}
+
 function assetColor(asset) {
-  if (asset.asset_subtype === "Military Bases" || asset.org_type_final === "Military Bases") return COLORS.military;
-  if (asset.anchor_type === "Big 5 Firm") return COLORS.big5;
-  if (asset.anchor_type === "DoD Lab") return COLORS.dod;
-  if (asset.anchor_type === "University / College") return COLORS.university;
+  if (isMilitaryBase(asset)) return COLORS.military;
+  if (realAnchor(asset) && ANCHOR_COLORS[asset.anchor_type]) return ANCHOR_COLORS[asset.anchor_type];
+  if (asset.talent_layer) return COLORS.talent;
   return Number(asset[clusterColumn()]) >= 0 ? COLORS.clustered : COLORS.noise;
 }
 
@@ -214,10 +292,20 @@ function clusterAssets(cluster) {
   return (state.msa?.assets || []).filter(asset => Number(asset[clusterColumn()]) === id);
 }
 
+// Sector weights: DoD + NASA dollars in Line 3 (DOE dollars carry no defense sector), all dollars in v1.
+function sectorWeight(asset) {
+  if (asset.usd_dod != null) return Number(asset.usd_dod || 0) + Number(asset.usd_nasa || 0);
+  return Number(asset.estimated_annual_allocations_usd || 0);
+}
+
 function leadingSector(cluster, includeShare = false) {
+  if (cluster.lead_sector !== undefined) {
+    if (!cluster.lead_sector) return "No coded sector";
+    return includeShare && cluster.lead_sector_share != null ? `${cluster.lead_sector} (${fmt.pct(cluster.lead_sector_share)})` : cluster.lead_sector;
+  }
   const totals = new Map();
   clusterAssets(cluster).forEach(asset => {
-    const allocation = Number(asset.estimated_annual_allocations_usd || 0);
+    const allocation = sectorWeight(asset);
     uniqueListText(asset.defense_sector).split("; ").filter(item => item !== "—").forEach(sector => {
       totals.set(sector, (totals.get(sector) || 0) + allocation);
     });
@@ -230,9 +318,10 @@ function leadingSector(cluster, includeShare = false) {
 }
 
 function sectorProfileText(cluster, limit = 5) {
+  if (cluster.sector_profile !== undefined) return cluster.sector_profile ? splitList(cluster.sector_profile).slice(0, limit).join("; ") : "No coded sector";
   const totals = new Map();
   clusterAssets(cluster).forEach(asset => {
-    const allocation = Number(asset.estimated_annual_allocations_usd || 0);
+    const allocation = sectorWeight(asset);
     uniqueListText(asset.defense_sector).split("; ").filter(item => item !== "—").forEach(sector => {
       totals.set(sector, (totals.get(sector) || 0) + allocation);
     });
@@ -255,6 +344,7 @@ function anchorMix(cluster) {
 }
 
 function clusterTypology(cluster) {
+  if (isLine3()) return clusterTypologyLine3(cluster);
   const counts = anchorMix(cluster);
   const big5 = counts["Big 5 Firm"] || 0;
   const university = counts["University / College"] || 0;
@@ -271,6 +361,28 @@ function clusterTypology(cluster) {
   if (university > 1) return "University-led node";
   if (university > 0 && topShare >= 0.6) return "University-anchored supplier node";
   return "University-anchored node";
+}
+
+// Line 3: label from the anchor types present.
+function clusterTypologyLine3(cluster) {
+  const counts = anchorMix(cluster);
+  const lab = counts["Federal research center"] || 0;
+  const base = counts["Government installation"] || 0;
+  const uni = counts["Research university"] || 0;
+  const firm = counts["Major contractor"] || 0;
+  const kinds = [lab, base, uni, firm].filter(n => n > 0).length;
+  if (kinds === 0) return "Asset concentration";
+  if (kinds >= 3) return "Multi-anchor node";
+  if (lab && uni) return "Lab-university node";
+  if (lab && firm) return "Lab-industry node";
+  if (lab && base) return "Government research node";
+  if (lab) return "Research center node";
+  if (base && firm) return "Base-industry node";
+  if (base && uni) return "Base-university node";
+  if (base) return "Installation node";
+  if (firm && uni) return "Company-university node";
+  if (firm) return "Company-led node";
+  return "University-led node";
 }
 
 function techFirmSummary(cluster, limit = 5) {
@@ -340,6 +452,8 @@ function topAssets(cluster, limit = 5) {
 
 function distinctiveIndicators(cluster, clusters) {
   const indicators = [];
+  if (cluster.fastest_growing_cluster === true) indicators.push("Fastest-growing cluster");
+  if (cluster.multi_agency_cluster === true) indicators.push("Multi-agency cluster");
   const maxAlloc = Math.max(...clusters.map(c => Number(c.allocations_usd || 0)));
   const maxAssets = Math.max(...clusters.map(c => Number(c.asset_count || 0)));
   const maxAnchors = Math.max(...clusters.map(c => Number(c.anchor_record_count || 0)));
@@ -351,14 +465,14 @@ function distinctiveIndicators(cluster, clusters) {
   if (Number(cluster.allocation_hhi || 1) < 0.15) indicators.push("Diversified organizational base");
   const activity = profileFor(cluster, "activity");
   if (activity && Number(activity.activity_coded_allocation_share || 0) >= 0.7) indicators.push(`Specialized in ${firstProfileLabel(activity.top_award_activities)}`);
-  return indicators.slice(0, 3);
+  return indicators.slice(0, 4);
 }
 
 function renderManifestStats() {
   const metros = state.manifest.metros || [];
   document.getElementById("statMetros").textContent = fmt.n(metros.length);
   document.getElementById("statAssets").textContent = fmt.n(metros.reduce((sum, row) => sum + Number(row.asset_count || 0), 0));
-  document.getElementById("statAnchorClusters").textContent = fmt.n(metros.reduce((sum, row) => sum + Number(row.anchor_filtered_cluster_count || 0), 0));
+  document.getElementById("statAnchorClusters").textContent = fmt.n(metros.reduce((sum, row) => sum + Number(row.all_cluster_count || 0), 0));
 }
 
 function initMetroPicker() {
@@ -467,6 +581,7 @@ async function selectMetro(row) {
   msa.assets = kept;
   state.outOfMetro = removed;
   state.msa = msa;
+  if (state.jobsLayer !== "off") await ensureBlocks();
   renderAll();
 }
 
@@ -484,11 +599,13 @@ function renderMetrics() {
   document.getElementById("mAnchors").textContent = fmt.n(assets.filter(a => a.is_anchor_record === true).length);
   document.getElementById("mOrgs").textContent = fmt.n(new Set(assets.map(a => a.organization_name).filter(Boolean)).size);
   document.getElementById("mAlloc").textContent = fmt.usd(assets.reduce((sum, a) => sum + Number(a.estimated_annual_allocations_usd || 0), 0));
+  document.getElementById("mAllocLabel").textContent = allocLabel();
   document.getElementById("mapTitle").textContent = `Defense Asset Clusters · ${state.msa.metro_area_std}`;
   document.getElementById("mapLens").textContent = viewLabel();
   document.getElementById("s2Title").textContent = `Cluster Tables · ${state.msa.metro_area_std}`;
-  document.getElementById("regionalOverviewText").textContent =
-    `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
+  document.getElementById("regionalOverviewText").textContent = isLine3()
+    ? `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; allocations are USAspending awards from DoD, DOE and NASA combined. Anchors count major contractors, research universities, federal research centers and government installations.`
+    : `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
 }
 
 function outOfMetroNote() {
@@ -524,7 +641,7 @@ function renderScorecards() {
     const active = state.selectedClusterId === id ? " active" : "";
     return `
       <article class="scorecard${active}" data-cluster-id="${id}">
-        <div class="score-top"><span class="score-id">Cluster ${display}</span><span class="score-alloc">${fmt.usd(cluster.allocations_usd)}</span></div>
+        <div class="score-top"><span class="score-id">Cluster ${display}</span><span class="score-alloc" title="${escapeHtml(allocLabel())}">${fmt.usd(cluster.allocations_usd)}</span></div>
         <div class="score-indicators">${indicators.map(i => `<span class="tag">${escapeHtml(i)}</span>`).join("") || `<span class="tag">${escapeHtml(allocationStructure(cluster))}</span>`}</div>
         <div class="score-figs">
           <div><div class="v">${fmt.n(cluster.asset_count)}</div><div class="l">Assets</div></div>
@@ -534,10 +651,13 @@ function renderScorecards() {
         <div class="score-stats">
           ${drow("Typology", clusterTypology(cluster))}
           ${drow("Top anchors", anchorNames)}
-          ${drow("Lead sector", leadingSector(cluster))}
           ${drow("Leader share", fmt.pct(cluster.top_org_allocation_share))}
-          ${drow("Top activity", firstProfileLabel(topProfileText(cluster, "activity")))}
-          ${drow("Top tech", firstProfileLabel(topProfileText(cluster, "technology")))}
+          ${cluster.usd_dod != null ? drow("Department split", deptSplitText(cluster)) : ""}
+          ${hasJobs(cluster) ? drow(`Jobs in cluster area, ${jobsLabel(cluster)}`, fmt.n(cluster.jobs_latest)) : ""}
+          ${hasJobs(cluster) ? drow(`Job growth 2019–${jobsLabel(cluster)}`, jobGrowthText(cluster)) : ""}
+          ${drow("Top sector", leadingSector(cluster, true))}
+          ${drow("Top activity", firstProfileLabelWithShare(topProfileText(cluster, "activity")))}
+          ${drow("Top tech", firstProfileLabelWithShare(topProfileText(cluster, "technology")))}
         </div>
       </article>
     `;
@@ -545,6 +665,108 @@ function renderScorecards() {
   wrap.querySelectorAll(".scorecard").forEach(card => {
     card.addEventListener("click", () => selectCluster(Number(card.dataset.clusterId)));
   });
+}
+
+function jobGrowthText(cluster) {
+  if (cluster.jobs_growth_2019_latest == null) return "—";
+  return `${fmt.spct(cluster.jobs_growth_2019_latest)} (${fmt.pts(cluster.jobs_growth_vs_metro_2019_latest)} vs metro)`;
+}
+
+// ---- Jobs by area (H3 hexagons built from census blocks, LODES) ----
+async function ensureBlocks() {
+  const slug = state.msa?.slug;
+  if (!slug || !state.msa.has_block_map || state.blocks[slug]) return;
+  try {
+    state.blocks[slug] = await loadJson(`./data/blocks/${slug}.json`);
+  } catch (error) {
+    state.blocks[slug] = { features: [], footprints: [] };
+  }
+}
+
+function jobsBreaks(values) {
+  const sorted = values.filter(v => v > 0).sort((a, b) => a - b);
+  if (!sorted.length) return [1, 2, 3, 4, 5];
+  const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
+  return [q(0.2), q(0.4), q(0.6), q(0.8), q(0.95)].map(v => Math.max(1, Math.round(v)));
+}
+
+function rampColor(value, breaks, ramp) {
+  let i = 0;
+  while (i < breaks.length && value > breaks[i]) i += 1;
+  return ramp[i];
+}
+
+function drawJobsLayer() {
+  const data = state.blocks[state.msa?.slug];
+  const legend = document.getElementById("jobsLegend");
+  if (state.jobsLayer === "off" || !data) {
+    legend.hidden = true;
+    return false;
+  }
+  const key = state.clusterView === "anchor" ? "cn" : "ca";
+  const features = (data.features || []).filter(f => Number(f.properties[key]) >= 0);
+  const growth = state.jobsLayer === "growth";
+  const breaks = growth ? GROWTH_BREAKS : jobsBreaks(features.map(f => Number(f.properties.j || 0)));
+  const ramp = growth ? GROWTH_RAMP : JOBS_RAMP;
+  const year = Number(data.jobs_latest_year) || 2024;
+  const layer = L.geoJSON({ type: "FeatureCollection", features }, {
+    style: f => {
+      const p = f.properties;
+      const value = growth ? p.g : p.j;
+      const missing = value == null;
+      return {
+        stroke: false,
+        fillColor: missing ? COLORS.noise : rampColor(Number(value), breaks, ramp),
+        fillOpacity: missing ? 0.25 : 0.72,
+      };
+    },
+    interactive: true,
+  }).bindPopup(layerItem => {
+    const p = layerItem.feature.properties;
+    return `<span class="pk">Jobs in this hexagon</span><strong>${fmt.n(p.j)} jobs, ${year}</strong><br>${p.j19 == null ? "No 2019 data" : `${fmt.n(p.j19)} in 2019 · ${fmt.spct(p.g)}`}<br>Cluster ${escapeHtml(displayIdFor(Number(p[key])))}`;
+  }).addTo(state.map);
+  state.layers.push(layer);
+  // Footprints: the area whose blocks are counted (member points buffered 0.25 mi).
+  const view = state.clusterView === "anchor" ? "anchor" : "all";
+  const outlines = L.geoJSON({ type: "FeatureCollection", features: (data.footprints || []).filter(f => f.properties.view === view) }, {
+    style: f => ({
+      color: Number(f.properties.node_id) === state.selectedClusterId ? COLORS.selected : COLORS.boundary,
+      weight: Number(f.properties.node_id) === state.selectedClusterId ? 2.6 : 1.2,
+      fill: false,
+      opacity: .85,
+    }),
+    interactive: false,
+  }).addTo(state.map);
+  state.layers.push(outlines);
+  legend.hidden = false;
+  const fmtBreak = v => growth ? fmt.spct(v) : fmt.jobs(v);
+  const labels = ramp.map((_, i) => i === 0 ? `≤ ${fmtBreak(breaks[0])}` : i === ramp.length - 1 ? `> ${fmtBreak(breaks[breaks.length - 1])}` : `${fmtBreak(breaks[i - 1])}–${fmtBreak(breaks[i])}`);
+  legend.innerHTML = `<span class="jl-title">${growth ? `Jobs, % change 2019–${year}` : `Jobs per hexagon, ${year}`}</span>${ramp.map((c, i) => `<span><i class="sw" style="background:${c}"></i>${escapeHtml(labels[i])}</span>`).join("")}<span><i class="fp-ico"></i>Cluster footprint</span>`;
+  return true;
+}
+
+function displayIdFor(nodeId) {
+  const cluster = getClusters().find(c => Number(c.node_id ?? c.cluster_id) === nodeId);
+  return cluster ? (cluster.display_cluster_id ?? nodeId) : nodeId;
+}
+
+function renderLegend() {
+  const legend = document.getElementById("mapLegend");
+  const anchors = isLine3()
+    ? [["Major contractor", "big5"], ["Federal research center", "dod"], ["Research university", "uni"], ["Government installation", "mil"]]
+    : [["Big 5", "big5"], ["DoD Lab", "dod"], ["University / College", "uni"], ["Military Base", "mil"]];
+  legend.innerHTML = `
+    <span><i class="dot clustered"></i>Clustered asset</span>
+    <span><i class="dot noise"></i>Non-clustered</span>
+    <span><i class="ring-ico"></i>Cluster boundary</span>
+    ${anchors.map(([label, cls]) => `<span><i class="dot ${cls}"></i>${escapeHtml(label)}</span>`).join("")}
+    ${isLine3() ? `<span><i class="dot talent"></i>College / university (talent)</span>` : ""}
+  `;
+  const jobsControl = document.getElementById("jobsControl");
+  jobsControl.hidden = !isLine3();
+  const select = document.getElementById("jobsLayer");
+  select.disabled = !state.msa?.has_block_map;
+  select.title = state.msa?.has_block_map ? "" : "No clusters with jobs data in this metro";
 }
 
 function addBasemap(map) {
@@ -575,8 +797,9 @@ function renderMap({ fit = true } = {}) {
   const bounds = [];
   const col = clusterColumn();
   // Draw background points first so anchors stay on top.
+  const showJobs = drawJobsLayer();
   const ordered = assets.slice().sort((a, b) => {
-    const rank = x => (realAnchor(x) || x.asset_subtype === "Military Bases") ? 2 : Number(x[col]) >= 0 ? 1 : 0;
+    const rank = x => drawnAsAnchor(x) ? 3 : x.talent_layer ? 2 : Number(x[col]) >= 0 ? 1 : 0;
     return rank(a) - rank(b);
   });
   ordered.forEach(asset => {
@@ -584,19 +807,23 @@ function renderMap({ fit = true } = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     bounds.push([lat, lon]);
     const clustered = Number(asset[col]) >= 0;
-    const isAnchor = realAnchor(asset) || asset.asset_subtype === "Military Bases";
+    const isAnchor = drawnAsAnchor(asset);
+    const talent = !isAnchor && asset.talent_layer;
+    // Under the jobs layer, plain assets become small dark dots so the hexagons stay readable.
+    const plainOverJobs = showJobs && !isAnchor && !talent;
     const marker = L.circleMarker([lat, lon], {
-      radius: isAnchor ? 6.5 : clustered ? 3.6 : 2.8,
+      radius: isAnchor ? 6.5 : talent ? 4.2 : plainOverJobs ? 1.8 : clustered ? 3.6 : 2.8,
       color: isAnchor ? "#FFFFFF" : assetColor(asset),
-      weight: isAnchor ? 1.6 : 0,
-      fillColor: assetColor(asset),
-      fillOpacity: isAnchor ? 1 : clustered ? .8 : .55,
+      weight: isAnchor ? 1.6 : talent ? 1.6 : 0,
+      fillColor: talent ? "#FFFFFF" : plainOverJobs ? COLORS.ink : assetColor(asset),
+      fillOpacity: isAnchor ? 1 : talent ? .9 : plainOverJobs ? .6 : clustered ? .8 : .55,
       opacity: 1,
     }).bindPopup(`
       <span class="pk">${escapeHtml(displayAssetCategory(asset))}</span>
       <strong>${escapeHtml(asset.organization_name || "Unknown")}</strong><br>
       ${escapeHtml(asset.city || "")}<br>
-      ${clustered ? `Cluster ${escapeHtml(asset[col])}` : "Not clustered"} · ${fmt.usd(asset.estimated_annual_allocations_usd)}
+      ${clustered ? `Cluster ${escapeHtml(displayIdFor(Number(asset[col])))}` : "Not clustered"} · ${fmt.usd(asset.estimated_annual_allocations_usd)}
+      ${asset.usd_dod != null && Number(asset.estimated_annual_allocations_usd) > 0 ? `<br><span class="pd">${escapeHtml(deptSplitText(asset))}</span>` : ""}
     `).addTo(state.map);
     state.layers.push(marker);
   });
@@ -605,15 +832,16 @@ function renderMap({ fit = true } = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const id = Number(cluster.node_id ?? cluster.cluster_id);
     const selected = state.selectedClusterId === id;
+    // With the jobs layer on, the footprints replace the circles (kept invisible as click targets).
     const circle = L.circle([lat, lon], {
       radius: clusterRadiusMiles(cluster) * 1609.344,
       color: selected ? COLORS.selected : COLORS.boundary,
       weight: selected ? 3 : 1.6,
       dashArray: selected ? null : "5 4",
-      fill: selected,
+      fill: selected || showJobs,
       fillColor: COLORS.selected,
-      fillOpacity: .06,
-      opacity: .9,
+      fillOpacity: showJobs ? 0 : .06,
+      opacity: showJobs ? 0 : .9,
     }).on("click", () => selectCluster(id)).addTo(state.map);
     const label = L.divIcon({
       className: `cluster-label${selected ? " sel" : ""}`,
@@ -657,6 +885,19 @@ function renderProfile() {
     const clusteredCount = state.clusterView === "anchor" ? summary.anchor_filtered_clustered_asset_count : summary.all_dbscan_clustered_asset_count;
     const totalAlloc = clusters.reduce((sum, c) => sum + Number(c.allocations_usd || 0), 0);
     const lead = clusters[0];
+    const prefix = state.clusterView === "anchor" ? "anchor_filtered" : "all_dbscan";
+    const metroJobs = summary[`${prefix}_jobs_latest`];
+    const jobShare = summary[`${prefix}_share_of_metro_jobs`];
+    const year = jobsLabel(summary);
+    const jobTiles = summary.metro_jobs_latest != null ? `
+        <div><div class="v">${fmt.jobs(metroJobs ?? 0)}</div><div class="l">Jobs in cluster areas, ${escapeHtml(year)}</div></div>
+        <div><div class="v">${fmt.pct(jobShare ?? 0)}</div><div class="l">Share of all metro jobs</div></div>` : "";
+    const anchorLine = isLine3()
+      ? `<li><b>${fmt.n(summary.anchor_record_count)}</b> anchors in the metro: major contractors, research universities, federal research centers and government installations.</li>`
+      : `<li><b>${fmt.n(summary.anchor_record_count)}</b> anchor records (Big 5 firms, universities/colleges, DoD labs) in the metro.</li>`;
+    const deptLine = summary.metro_usd_total != null
+      ? `<li>Metro allocations: ${fmt.usd(summary.metro_usd_total)} (${escapeHtml(deptSplitText({ usd_dod: summary.metro_usd_dod, usd_doe: summary.metro_usd_doe, usd_nasa: summary.metro_usd_nasa }))}).</li>` : "";
+    const yearNote = jobTiles && jobsYear(summary) !== 2024 ? `<p class="fnote">* LODES has no 2024 data for this state; its latest year, ${jobsYear(summary)}, is used.</p>` : "";
     panel.innerHTML = `
       <div class="cardhead"><h2>${escapeHtml(state.msa?.metro_area_std || "Select a metro")}</h2></div>
       <p class="selstrip">${escapeHtml(viewLabel())} · metro summary</p>
@@ -664,12 +905,14 @@ function renderProfile() {
         <div><div class="v acc">${fmt.n(clusters.length)}</div><div class="l">Clusters</div></div>
         <div><div class="v">${fmt.n(state.msa.assets.length)}</div><div class="l">Assets in metro</div></div>
         <div><div class="v">${fmt.n(clusteredCount)}</div><div class="l">Assets in clusters</div></div>
-        <div><div class="v">${fmt.usd(totalAlloc)}</div><div class="l">Allocations in clusters</div></div>
+        <div><div class="v">${fmt.usd(totalAlloc)}</div><div class="l">${escapeHtml(isLine3() ? "DoD, DOE & NASA allocations in clusters" : "Allocations in clusters")}</div></div>${jobTiles}
       </div>
       <ul class="keybul">
         ${lead ? `<li><b>Cluster ${escapeHtml(lead.display_cluster_id ?? lead.node_id)}</b> is the largest, with ${fmt.usd(lead.allocations_usd)} across ${fmt.n(lead.asset_count)} assets — a ${escapeHtml(clusterTypology(lead).toLowerCase())}.</li>` : `<li>No clusters meet the thresholds in this view.</li>`}
-        <li><b>${fmt.n(summary.anchor_record_count)}</b> anchor records (Big 5 firms, universities/colleges, DoD labs) in the metro.</li>
+        ${anchorLine}
+        ${deptLine}
       </ul>
+      ${yearNote}
       <p class="cta">Select a cluster on the map or in the scorecards to open its profile.</p>
     `;
     return;
@@ -682,17 +925,24 @@ function renderProfile() {
     <div class="cardhead"><h2>Cluster ${escapeHtml(display)}</h2><span class="sub">${escapeHtml(clusterTypology(cluster))}</span></div>
     <p class="selstrip">${escapeHtml(state.msa.metro_area_std)} · ${escapeHtml(viewLabel())}</p>
     <div class="keyfigs">
-      <div><div class="v acc">${fmt.usd(cluster.allocations_usd)}</div><div class="l">Allocations</div></div>
+      <div><div class="v acc">${fmt.usd(cluster.allocations_usd)}</div><div class="l">${escapeHtml(isLine3() ? "DoD, DOE & NASA allocations" : "Allocations")}</div></div>
       <div><div class="v">${fmt.n(cluster.asset_count)}</div><div class="l">Assets</div></div>
       <div><div class="v">${fmt.n(cluster.unique_orgs)}</div><div class="l">Organizations</div></div>
       <div><div class="v">${fmt.n(cluster.anchor_record_count)}</div><div class="l">Anchors</div></div>
+      ${hasJobs(cluster) ? `
+      <div><div class="v">${fmt.n(cluster.jobs_latest)}</div><div class="l">Jobs in the cluster area, ${escapeHtml(jobsLabel(cluster))}</div></div>
+      <div><div class="v">${fmt.spct(cluster.jobs_growth_2019_latest)}</div><div class="l">Job growth 2019–${escapeHtml(jobsLabel(cluster))} (${escapeHtml(fmt.pts(cluster.jobs_growth_vs_metro_2019_latest))} vs metro)</div></div>` : ""}
     </div>
     <p class="scLab">Profile</p>
     <div class="pblk">
-      ${drow("Leading sector", leadingSector(cluster))}
+      ${clusterTags(cluster).length ? drow("Tags", clusterTags(cluster).join(" · ")) : ""}
+      ${cluster.usd_dod != null ? drow("Department split", deptSplitText(cluster)) : ""}
+      ${drow("Top sector", leadingSector(cluster, true))}
       ${drow("Structure", `${allocationStructure(cluster)} (${fmt.pct(cluster.top_org_allocation_share)})`)}
       ${drow("Top activity", firstProfileLabel(topProfileText(cluster, "activity")))}
       ${drow("Top technology", firstProfileLabel(topProfileText(cluster, "technology")))}
+      ${hasJobs(cluster) ? drow(`Jobs ${jobsYear(cluster) === 2024 ? "2014–2024" : `2014–${jobsYear(cluster)}`}`, cluster.jobs_growth_2014_latest == null ? "—" : `${fmt.spct(cluster.jobs_growth_2014_latest)} (${fmt.pts(cluster.jobs_growth_vs_metro_2014_latest)} vs metro)`) : ""}
+      ${hasJobs(cluster) ? drow("Share of metro jobs", fmt.pct(cluster.share_of_metro_jobs)) : ""}
     </div>
     <p class="scLab">Top Anchors</p>
     <div class="pblk">${arows(anchors, "type", "No anchors in this cluster.")}</div>
@@ -701,6 +951,15 @@ function renderProfile() {
     <p class="scLab">Technology-Oriented Firms</p>
     <div class="pblk">${arows(techFirms, "group", "No technology-oriented firm group in this cluster.")}</div>
   `;
+}
+
+// Line 3 tags shown in the cluster profile. The cross-agency anchor tag stays in the Excel output only: at a $1M
+// floor it fires on anchors whose second agency is a tiny share, which contradicts the cluster's department split.
+function clusterTags(cluster) {
+  const tags = [];
+  if (cluster.fastest_growing_cluster === true) tags.push("Fastest-growing cluster");
+  if (cluster.multi_agency_cluster === true) tags.push("Multi-agency cluster");
+  return tags;
 }
 
 function renderTable() {
@@ -714,12 +973,16 @@ function renderTable() {
     note.textContent = "This table summarizes the clusters visible in the current view. It combines spatial scale, anchor mix, concentration, and award-level leading activity and technology to help compare clusters within the selected metro.";
     headers = [
       { label: "Cluster", title: "Display cluster ID used in the map and scorecards." },
-      { label: "Typology", title: "Rule-based cluster type derived from the mix of Big 5, university/college, and DoD lab anchors." },
+      { label: "Typology", title: isLine3() ? "Rule-based cluster type derived from the mix of anchor types: major contractors, research universities, federal research centers and government installations." : "Rule-based cluster type derived from the mix of Big 5, university/college, and DoD lab anchors." },
       { label: "Assets", title: "Number of mapped defense asset records in the cluster." },
       { label: "Organizations", title: "Unique organization names represented in the cluster." },
-      { label: "Anchors", title: "Anchor records in the cluster: Big 5 firms, universities/colleges, and DoD labs." },
-      { label: "Allocations", title: "Estimated annual allocations tied to assets in the cluster." },
-      { label: "Leading Sector", title: "Defense sector with the largest allocation total among assets in the cluster, with its share of coded sector allocations." },
+      { label: "Anchors", title: isLine3() ? "Anchors in the cluster: major contractors, research universities, federal research centers and government installations." : "Anchor records in the cluster: Big 5 firms, universities/colleges, and DoD labs." },
+      { label: isLine3() ? "DoD, DOE & NASA Allocations" : "Allocations", title: isLine3() ? "USAspending awards from DoD, DOE and NASA tied to assets in the cluster (annual estimate), with the split by department." : "Estimated annual allocations tied to assets in the cluster." },
+      ...(isLine3() ? [
+        { label: "Jobs in Cluster Area, 2024", title: "All LODES jobs (workplace) in the census blocks inside the cluster footprint, 2024. This is the place's employment base, not defense jobs. Alaska and Michigan use their latest year (*)." },
+        { label: "Job Growth 2019–24", title: "Percent change in jobs in the cluster area, 2019 to 2024, and the difference with the whole metro's growth (percentage points)." },
+      ] : []),
+      { label: "Leading Sector", title: isLine3() ? "Defense sector with the largest DoD + NASA dollars among assets in the cluster, with its share. DOE dollars are left out: they carry no defense sector." : "Defense sector with the largest allocation total among assets in the cluster, with its share of coded sector allocations." },
       { label: "Leading Activity", title: "Largest award-level activity, with its share of cluster award allocations." },
       { label: "Leading Technology", title: "Largest award-level technology, with its share of cluster award allocations." },
       { label: "Structure", title: "Allocation concentration around the leading organization, with the leader's share of cluster allocations." },
@@ -731,13 +994,21 @@ function renderTable() {
         fmt.n(c.asset_count),
         fmt.n(c.unique_orgs),
         fmt.n(c.anchor_record_count),
-        fmt.usd(c.allocations_usd),
+        c.usd_dod != null ? `${fmt.usd(c.allocations_usd)} (${deptSplitText(c)})` : fmt.usd(c.allocations_usd),
+        ...(isLine3() ? [
+          hasJobs(c) ? `${fmt.n(c.jobs_latest)}${jobsYear(c) !== 2024 ? "*" : ""}` : "—",
+          hasJobs(c) ? jobGrowthText(c) : "—",
+        ] : []),
         leadingSector(c, true),
         firstProfileLabelWithShare(topProfileText(c, "activity")),
         firstProfileLabelWithShare(topProfileText(c, "technology")),
         `${allocationStructure(c)} (${fmt.pct(c.top_org_allocation_share)} leader share)`,
         c.top_allocation_org ? `${c.top_allocation_org} (${fmt.pct(c.top_org_allocation_share)})` : "—",
       ]);
+    if (isLine3()) {
+      const tagged = clusters.filter(c => c.fastest_growing_cluster || c.multi_agency_cluster);
+      if (tagged.length) note.textContent += ` Tags: ${tagged.map(c => `cluster ${c.display_cluster_id ?? c.node_id} — ${[c.fastest_growing_cluster ? "fastest-growing" : "", c.multi_agency_cluster ? "multi-agency" : ""].filter(Boolean).join(", ")}`).join("; ")}.`;
+    }
   } else if (state.currentTab === "assets") {
     note.textContent = "This table lists the largest assets in the selected metro and current cluster view. Use it to identify leading organizations, asset types, activities, technologies, and allocation scale.";
     const col = clusterColumn();
@@ -753,14 +1024,14 @@ function renderTable() {
       { label: "Technology Firm Group", title: "Internal firm grouping for technology-oriented or R&D-related firms, when available." },
       { label: "Activity", title: "Activity label attached to the asset record." },
       { label: "Technology", title: "Technology label attached to the asset record." },
-      { label: "Allocations", title: "Estimated annual allocations tied to the asset." },
+      { label: allocLabel(), title: isLine3() ? "USAspending awards from DoD, DOE and NASA tied to the asset (annual estimate)." : "Estimated annual allocations tied to the asset." },
     ];
     rows = assetRows.map(a => [a.organization_name, a[col], a.city, displayAssetCategory(a), a.innovation_firm_group || "—", uniqueListText(a.activity), uniqueListText(a.technology), fmt.usd(a.estimated_annual_allocations_usd)]);
   } else if (state.currentTab === "detail") {
     note.textContent = "This table combines sector, activity, and technology profiles for each cluster. It is a more detailed view of the leading-sector, leading-activity, and leading-technology fields in the cluster summary table.";
     headers = [
       { label: "Cluster", title: "Display cluster ID used in the map and scorecards." },
-      { label: "Top Sectors", title: "Top asset-level defense sectors by share of coded sector allocations within the cluster." },
+      { label: "Top Sectors", title: isLine3() ? "Top asset-level defense sectors by share of DoD + NASA dollars within the cluster." : "Top asset-level defense sectors by share of coded sector allocations within the cluster." },
       { label: "Top Activities", title: "Top award-level activity labels by share of cluster award allocations." },
       { label: "Top Technologies", title: "Top award-level technology labels by share of cluster award allocations." },
     ];
@@ -800,6 +1071,7 @@ function tableDefinitionsHtml(headers) {
 }
 
 function renderAll() {
+  renderLegend();
   renderMetrics();
   renderParameters();
   renderScorecards();
@@ -831,6 +1103,11 @@ function bindEvents() {
     });
   });
   document.getElementById("showNoise").addEventListener("change", renderAll);
+  document.getElementById("jobsLayer").addEventListener("change", async event => {
+    state.jobsLayer = event.target.value;
+    if (state.jobsLayer !== "off") await ensureBlocks();
+    renderMap({ fit: false });
+  });
   document.querySelectorAll(".tab").forEach(button => {
     button.addEventListener("click", () => {
       document.querySelectorAll(".tab").forEach(b => b.classList.remove("on"));
@@ -849,5 +1126,9 @@ async function init() {
 }
 
 init().catch(error => {
-  document.querySelector(".main").insertAdjacentHTML("afterbegin", `<div class="errorbar">${escapeHtml(error.message)}</div>`);
+  // Opened by double-click (file://): browsers block loading data/*.json, so nothing can load.
+  const message = location.protocol === "file:"
+    ? "This page cannot load its data when opened as a file. In a terminal, from the defense-cluster-explorer folder, run: python3 -m http.server 8000 — then open http://localhost:8000"
+    : error.message;
+  document.querySelector(".main").insertAdjacentHTML("afterbegin", `<div class="errorbar">${escapeHtml(message)}</div>`);
 });
