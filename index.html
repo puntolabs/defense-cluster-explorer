@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="">
-  <link rel="stylesheet" href="./styles.css?v=20261205h">
+  <link rel="stylesheet" href="./styles.css?v=20261205i">
 </head>
 <body>
 <div class="shell">
@@ -67,7 +67,7 @@
           <span class="tlab">Cluster View</span>
           <button class="tbtn seg" type="button" data-view="anchor">Anchor-filtered clusters</button>
           <button class="tbtn seg on" type="button" data-view="all">All DBSCAN clusters</button>
-          <button class="tip" type="button" aria-label="About the cluster views">i<span class="tipbox"><span class="tt">Two ways to read the same points.</span><span class="tb"><b>Anchor-filtered</b> — keeps only clusters containing at least one anchor: a major contractor ($100M+ a year), research university ($25M+ or R1), federal research center or government installation.</span><span class="tb"><b>All DBSCAN clusters</b> — every spatial concentration that meets the radius and minimum-asset thresholds.</span></span></button>
+          <button class="tip" type="button" aria-label="About the cluster views">i<span class="tipbox"><span class="tt">Two ways to read the same points.</span><span class="tb"><b>Anchor-filtered</b> — keeps only clusters containing at least one anchor: a major contractor ($100M+ a year), research university ($25M+), federal research center or government installation.</span><span class="tb"><b>All DBSCAN clusters</b> — every spatial concentration that meets the radius and minimum-asset thresholds.</span></span></button>
         </div>
         <span class="tsep"></span>
         <div class="cgroup">
@@ -181,7 +181,7 @@
             <tbody>
               <tr><td>Allocations</td><td>DoD, DOE and NASA dollars, combined, with the split by department.</td><td>USAspending awards from the three departments, summed by facility (annual estimate). Subcontractor rows, bases and labs without their own awards carry $0 but still count as points. DHHS awards are left out.</td></tr>
               <tr><td>Anchor: major contractor</td><td>A large production or integration site.</td><td>Firm facility with at least $100M a year from DoD, DOE and NASA. Being a Big 5 firm is not enough on its own.</td></tr>
-              <tr><td>Anchor: research university</td><td>A university with a large research base.</td><td>At least $25M a year, or Carnegie R1. Other universities and colleges are not anchors; they are drawn as the talent layer (hollow green points).</td></tr>
+              <tr><td>Anchor: research university</td><td>A university with a large research base.</td><td>At least $25M a year in DoD, DOE and NASA allocations. Other universities and colleges are not anchors; they are drawn as the talent layer (hollow green points).</td></tr>
               <tr><td>Anchor: federal research center</td><td>A public research institution.</td><td>DoD labs, FFRDCs, government-owned DOE national labs, UARCs, NASA centers and Manufacturing Innovation Institutes.</td></tr>
               <tr><td>Anchor: government installation</td><td>A key government site.</td><td>Acquisition commands, covered depots, Army ammunition facilities, and military installations whose plant replacement value is at least $1B. Plant replacement value measures physical size only and is never added to allocations.</td></tr>
               <tr><td>Multi-agency cluster (tag)</td><td>A cluster with real funding from more than one department.</td><td>At least two of DoD, DOE and NASA each hold 10% or more of the cluster's dollars.</td></tr>
@@ -216,6 +216,6 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin=""></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js" crossorigin=""></script>
-  <script src="./app.js?v=20261205h"></script>
+  <script src="./app.js?v=20261205i"></script>
 </body>
 </html>
