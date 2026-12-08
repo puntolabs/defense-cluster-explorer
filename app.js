@@ -786,6 +786,14 @@ function addBasemap(map) {
   }
 }
 
+function clusterText(asset, col, clusterById) {
+  const id = Number(asset[col]);
+  if (!(id >= 0)) return "Not in a cluster";
+  const cluster = clusterById.get(id);
+  const size = cluster?.asset_count != null ? ` · ${fmt.n(cluster.asset_count)} assets` : "";
+  return `<b>Cluster ${escapeHtml(displayIdFor(id))}</b>${size}`;
+}
+
 function renderMap({ fit = true } = {}) {
   if (!state.map) {
     state.map = L.map("clusterMap", { zoomControl: true, preferCanvas: true, scrollWheelZoom: true });
@@ -798,6 +806,35 @@ function renderMap({ fit = true } = {}) {
   const col = clusterColumn();
   // Draw background points first so anchors stay on top.
   const showJobs = drawJobsLayer();
+  // Cluster circles are drawn before the asset points: the canvas hands a click to the
+  // topmost shape, so a click on a point opens its popup and a click elsewhere in the
+  // circle still selects the cluster.
+  const clusterById = new Map();
+  getClusters().forEach(cluster => {
+    const lat = Number(cluster.lat_centroid), lon = Number(cluster.lon_centroid);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const id = Number(cluster.node_id ?? cluster.cluster_id);
+    clusterById.set(id, cluster);
+    const selected = state.selectedClusterId === id;
+    // With the jobs layer on, the footprints replace the circles (kept invisible as click targets).
+    const circle = L.circle([lat, lon], {
+      radius: clusterRadiusMiles(cluster) * 1609.344,
+      color: selected ? COLORS.selected : COLORS.boundary,
+      weight: selected ? 3 : 1.6,
+      dashArray: selected ? null : "5 4",
+      fill: selected || showJobs,
+      fillColor: COLORS.selected,
+      fillOpacity: showJobs ? 0 : .06,
+      opacity: showJobs ? 0 : .9,
+    }).on("click", () => selectCluster(id)).addTo(state.map);
+    const label = L.divIcon({
+      className: `cluster-label${selected ? " sel" : ""}`,
+      html: `<div>${escapeHtml(cluster.display_cluster_id ?? id)}</div>`,
+      iconSize: [0, 0],
+    });
+    const labelMarker = L.marker([lat, lon], { icon: label, interactive: false, zIndexOffset: 1000 }).addTo(state.map);
+    state.layers.push(circle, labelMarker);
+  });
   const ordered = assets.slice().sort((a, b) => {
     const rank = x => drawnAsAnchor(x) ? 3 : x.talent_layer ? 2 : Number(x[col]) >= 0 ? 1 : 0;
     return rank(a) - rank(b);
@@ -820,36 +857,16 @@ function renderMap({ fit = true } = {}) {
       opacity: 1,
     }).bindPopup(`
       <span class="pk">${escapeHtml(displayAssetCategory(asset))}</span>
-      <strong>${escapeHtml(asset.organization_name || "Unknown")}</strong><br>
-      ${escapeHtml(asset.city || "")}<br>
-      ${clustered ? `Cluster ${escapeHtml(displayIdFor(Number(asset[col])))}` : "Not clustered"} · ${fmt.usd(asset.estimated_annual_allocations_usd)}
-      ${asset.usd_dod != null && Number(asset.estimated_annual_allocations_usd) > 0 ? `<br><span class="pd">${escapeHtml(deptSplitText(asset))}</span>` : ""}
+      <strong>${escapeHtml(asset.organization_name || "Unknown")}</strong>
+      <dl class="pdl">
+        <dt>Organization type</dt><dd>${escapeHtml(asset.org_type_final || asset.asset_subtype || asset.asset_type || "—")}</dd>
+        <dt>Total allocations</dt><dd>${fmt.usd(asset.estimated_annual_allocations_usd)}</dd>
+        <dt>Location</dt><dd>${escapeHtml(asset.city || "—")}</dd>
+        <dt>Cluster</dt><dd>${clusterText(asset, col, clusterById)}</dd>
+      </dl>
+      ${asset.usd_dod != null && Number(asset.estimated_annual_allocations_usd) > 0 ? `<span class="pd">${escapeHtml(deptSplitText(asset))}</span>` : ""}
     `).addTo(state.map);
     state.layers.push(marker);
-  });
-  getClusters().forEach(cluster => {
-    const lat = Number(cluster.lat_centroid), lon = Number(cluster.lon_centroid);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
-    const id = Number(cluster.node_id ?? cluster.cluster_id);
-    const selected = state.selectedClusterId === id;
-    // With the jobs layer on, the footprints replace the circles (kept invisible as click targets).
-    const circle = L.circle([lat, lon], {
-      radius: clusterRadiusMiles(cluster) * 1609.344,
-      color: selected ? COLORS.selected : COLORS.boundary,
-      weight: selected ? 3 : 1.6,
-      dashArray: selected ? null : "5 4",
-      fill: selected || showJobs,
-      fillColor: COLORS.selected,
-      fillOpacity: showJobs ? 0 : .06,
-      opacity: showJobs ? 0 : .9,
-    }).on("click", () => selectCluster(id)).addTo(state.map);
-    const label = L.divIcon({
-      className: `cluster-label${selected ? " sel" : ""}`,
-      html: `<div>${escapeHtml(cluster.display_cluster_id ?? id)}</div>`,
-      iconSize: [0, 0],
-    });
-    const labelMarker = L.marker([lat, lon], { icon: label, interactive: false, zIndexOffset: 1000 }).addTo(state.map);
-    state.layers.push(circle, labelMarker);
   });
   if (!fit) return;
   if (state.msa.map_bounds?.length === 4) {
