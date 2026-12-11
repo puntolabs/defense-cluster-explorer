@@ -371,3 +371,9 @@ th.has-tooltip:hover::after{display:block}
 .controlbar .cluster-select{max-width:220px}
 
 .herogrid + .statusbar{margin:13px 0}
+
+/* Folding profile sections (Top Anchors, Top Assets, Technology-Oriented Firms) */
+details.psec > summary.scLab{cursor:pointer;list-style:none;display:flex;justify-content:space-between;align-items:center}
+details.psec > summary.scLab::-webkit-details-marker{display:none}
+details.psec > summary.scLab::after{content:"+";font-size:13px;line-height:1}
+details.psec[open] > summary.scLab::after{content:"−"}

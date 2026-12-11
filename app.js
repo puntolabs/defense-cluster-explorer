@@ -7,6 +7,7 @@ const state = {
   layers: [],
   currentTab: "clusters",
   jobsLayer: "off",
+  openSections: new Set(),
 };
 
 // Palette shared with The National Security Economy dashboard (see styles.css).
@@ -1004,6 +1005,13 @@ function arows(items, labelKey, emptyText) {
   return items.map(item => `<div class="arow"><span>${escapeHtml(item.organization)}<em>${escapeHtml(item[labelKey])}</em></span><span class="n">${fmt.usd(item.allocations)}</span></div>`).join("");
 }
 
+// Top Anchors, Top Assets and Technology-Oriented Firms fold away (closed by default) so the panel stays about
+// as tall as the map. What the user opens stays open when they pick another cluster.
+function profileSection(key, title, body) {
+  const open = state.openSections.has(key) ? " open" : "";
+  return `<details class="psec" data-key="${key}"${open}><summary class="scLab">${escapeHtml(title)}</summary><div class="pblk">${body}</div></details>`;
+}
+
 function renderProfile() {
   const panel = document.getElementById("profilePanel");
   const cluster = getClusters().find(c => Number(c.node_id ?? c.cluster_id) === state.selectedClusterId);
@@ -1072,12 +1080,9 @@ function renderProfile() {
       ${hasJobs(cluster) ? drow(`Jobs ${jobsYear(cluster) === 2024 ? "2014–2024" : `2014–${jobsYear(cluster)}`}`, cluster.jobs_growth_2014_latest == null ? "—" : `${fmt.spct(cluster.jobs_growth_2014_latest)} (${fmt.pts(cluster.jobs_growth_vs_metro_2014_latest)} vs metro)`, growthClass(cluster.jobs_growth_2014_latest)) : ""}
       ${hasJobs(cluster) ? drow("Share of metro jobs", fmt.pct(cluster.share_of_metro_jobs)) : ""}
     </div>
-    <p class="scLab">Top Anchors</p>
-    <div class="pblk">${anchorRows(anchors)}</div>
-    <p class="scLab">Top Assets</p>
-    <div class="pblk">${arows(assets, "type", "No assets.")}</div>
-    <p class="scLab">Technology-Oriented Firms</p>
-    <div class="pblk">${arows(techFirms, "group", "No technology-oriented firm group in this cluster.")}</div>
+    ${profileSection("anchors", "Top Anchors", anchorRows(anchors))}
+    ${profileSection("assets", "Top Assets", arows(assets, "type", "No assets."))}
+    ${profileSection("firms", "Technology-Oriented Firms", arows(techFirms, "group", "No technology-oriented firm group in this cluster."))}
   `;
 }
 
@@ -1239,6 +1244,15 @@ function escapeHtml(value) {
 }
 
 function bindEvents() {
+  document.getElementById("profilePanel").addEventListener("toggle", event => {
+    const key = event.target.dataset?.key;
+    if (!key) return;
+    if (event.target.open) state.openSections.add(key);
+    else state.openSections.delete(key);
+  }, true);
+  // The map card stretches to the profile panel's height; redraw the map whenever its box changes size,
+  // so the basemap always fills it (no grey band).
+  new ResizeObserver(() => state.map?.invalidateSize()).observe(document.getElementById("clusterMap"));
   document.querySelectorAll(".railnav button").forEach(button => {
     button.addEventListener("click", () => {
       document.querySelectorAll(".railnav button").forEach(b => b.setAttribute("aria-current", String(b === button)));
