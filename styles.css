@@ -347,3 +347,18 @@ th.has-tooltip:hover::after{display:block}
 .leaflet-popup-content .pdl{display:grid;grid-template-columns:auto 1fr;gap:2px 10px;margin:6px 0 4px}
 .leaflet-popup-content .pdl dt{font-family:var(--mono);font-size:9px;letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3);padding-top:2px}
 .leaflet-popup-content .pdl dd{margin:0;color:var(--ink)}
+
+/* Job change by direction: dark green growing, red falling */
+.up{color:#1B6B35 !important}
+.down{color:#B2182B !important}
+/* Department next to each top anchor */
+.arow .dept{font-family:var(--mono);font-size:10px;font-weight:600;color:var(--ink-3);white-space:nowrap}
+/* Popup lines (city, cluster and allocations) */
+.leaflet-popup-content .pl{display:block;font-size:12px;color:var(--ink-2);margin-top:2px}
+.leaflet-popup-content .pl + .pd{display:block;margin-top:4px}
+.jobslegend .jl-hint{color:var(--ink-3);font-style:italic}
+/* Cluster rows: click to select, selected one highlighted */
+.table-panel tr.rowlink{cursor:pointer}
+.table-panel tbody tr.sel{background:var(--accent-soft)}
+.table-panel tbody tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--accent);font-weight:600;color:var(--ink)}
+.controlbar .cluster-select{max-width:220px}
