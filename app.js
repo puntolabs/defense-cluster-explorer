@@ -7,7 +7,6 @@ const state = {
   layers: [],
   currentTab: "clusters",
   jobsLayer: "off",
-  blocks: {},
 };
 
 // Palette shared with The National Security Economy dashboard (see styles.css).
@@ -35,15 +34,12 @@ const ANCHOR_COLORS = {
   "DoD Lab": COLORS.dod,
 };
 
-// Jobs layer. Two ramps that cannot be confused: sequential purples for jobs, red-to-dark-green for change
-// (red falling, green growing, same as the job-growth figures in the profile).
-// Zoomed out, each cluster is filled with one color from its own total; from HEX_MIN_ZOOM in, the hexagons
-// (H3, about 0.1 sq mi) are large enough to read and replace the cluster fill.
-const JOBS_RAMP = ["#EEE9F4", "#D2C4E4", "#AE97CC", "#8667B0", "#5F3F93", "#3B1F66"];
+// Jobs layer: each cluster is filled with one color from its own total, over its whole area. Two ramps that
+// cannot be confused: sequential oranges for jobs, red-to-dark-green for change (red falling, green growing,
+// same as the job-growth figures in the profile).
+const JOBS_RAMP = ["#FFF1D6", "#FDD49A", "#F9AE5B", "#E8822E", "#BF5517", "#87320C"];
 const GROWTH_RAMP = ["#B2182B", "#EF8A62", "#ECE6DD", "#A6D49B", "#4A9E5C", "#1B6B35"];
-const GROWTH_BREAKS = [-0.25, -0.05, 0.05, 0.25, 0.5];
 const CLUSTER_GROWTH_BREAKS = [-0.1, -0.02, 0.02, 0.1, 0.2];
-const HEX_MIN_ZOOM = 12;
 
 function isLine3() {
   return state.manifest?.data_version === "line3";
@@ -249,6 +245,8 @@ function haversineMiles(lat1, lon1, lat2, lon2) {
   return 2 * r * Math.asin(Math.sqrt(a));
 }
 
+// Cluster circle: centered on the members' mean point, radius 1.15 x the 95th-percentile member distance, at least
+// 1 mile. Notebook 05b counts jobs inside this same circle, so keep the two rules in step.
 function clusterRadiusMiles(cluster) {
   const col = clusterColumn();
   const id = Number(cluster.node_id ?? cluster.cluster_id);
@@ -714,7 +712,6 @@ async function selectMetro(row) {
   msa.assets = kept;
   state.outOfMetro = removed;
   state.msa = msa;
-  if (state.jobsLayer !== "off") await ensureBlocks();
   syncMetroInputs();
   renderAll();
 }
@@ -742,20 +739,11 @@ function renderMetrics() {
     : `These numbers describe ${state.msa.metro_area_std} under the current spatial clusters. Assets and allocations reflect the points visible on the map; clusters summarize candidate spatial concentrations, and anchors count Big 5 firms, universities/colleges, and DoD labs shown in this region.`;
 }
 
-function outOfMetroNote() {
-  const removed = state.outOfMetro || [];
-  if (!removed.length) return "";
-  const names = removed.slice(0, 3).map(a => `${a.organization_name || "Unknown"} (${a.city || assetState(a) || "unknown location"})`).join("; ");
-  const more = removed.length > 3 ? ` and ${fmt.n(removed.length - 3)} more` : "";
-  return `<br><b>${fmt.n(removed.length)} ${removed.length === 1 ? "asset" : "assets"} located outside the metro ${removed.length === 1 ? "is" : "are"} hidden</b> from the map and totals: ${escapeHtml(names)}${more}.`;
-}
-
 function renderParameters() {
   const summary = state.msa.summary?.[0] || {};
   document.getElementById("parameterCard").innerHTML = `
     Search radius <b>${Number(summary.eps_miles || 0).toFixed(2)} miles</b> · minimum nearby assets <b>${fmt.n(summary.min_samples)}</b>.
     A cluster appears when enough assets sit within the search radius, regardless of asset type.
-    ${outOfMetroNote()}
   `;
 }
 
@@ -816,17 +804,6 @@ function jobGrowthText(cluster) {
   return `${fmt.spct(cluster.jobs_growth_2019_latest)} (${fmt.pts(cluster.jobs_growth_vs_metro_2019_latest)} vs metro)`;
 }
 
-// ---- Jobs by area (H3 hexagons built from census blocks, LODES) ----
-async function ensureBlocks() {
-  const slug = state.msa?.slug;
-  if (!slug || !state.msa.has_block_map || state.blocks[slug]) return;
-  try {
-    state.blocks[slug] = await loadJson(`./data/blocks/${slug}.json`);
-  } catch (error) {
-    state.blocks[slug] = { features: [], footprints: [] };
-  }
-}
-
 function jobsBreaks(values) {
   const sorted = values.filter(v => v > 0).sort((a, b) => a - b);
   if (!sorted.length) return [1, 2, 3, 4, 5];
@@ -840,85 +817,38 @@ function rampColor(value, breaks, ramp) {
   return ramp[i];
 }
 
-function jobsLevel() {
-  const zoom = state.map?.getZoom?.();
-  return Number.isFinite(zoom) && zoom >= HEX_MIN_ZOOM ? "hex" : "cluster";
+function anyClusterJobs() {
+  return getClusters().some(hasJobs);
 }
 
-function jobsLegendHtml(title, ramp, breaks, growth, extra) {
-  const fmtBreak = v => growth ? fmt.spct(v) : fmt.jobs(v);
-  const labels = ramp.map((_, i) => i === 0 ? `≤ ${fmtBreak(breaks[0])}` : i === ramp.length - 1 ? `> ${fmtBreak(breaks[breaks.length - 1])}` : `${fmtBreak(breaks[i - 1])}–${fmtBreak(breaks[i])}`);
-  return `<span class="jl-title">${escapeHtml(title)}</span>${ramp.map((c, i) => `<span><i class="sw" style="background:${c}"></i>${escapeHtml(labels[i])}</span>`).join("")}${extra}`;
-}
-
-// Returns null when the jobs layer is off. At cluster level it returns a color per cluster, used to fill the
-// cluster boundaries in renderMap; at hexagon level it draws the hexagons and footprints itself.
+// Returns null when the jobs layer is off; otherwise the fill color and hover text for each cluster.
 function drawJobsLayer() {
   const legend = document.getElementById("jobsLegend");
-  if (state.jobsLayer === "off" || !state.msa?.has_block_map) {
+  if (state.jobsLayer === "off" || !anyClusterJobs()) {
     legend.hidden = true;
     return null;
   }
   const growth = state.jobsLayer === "growth";
-  const data = state.blocks[state.msa.slug];
-  const year = Number(data?.jobs_latest_year) || jobsYear(state.msa.summary?.[0]);
+  const clusters = getClusters();
+  const year = jobsLabel(state.msa.summary?.[0]);
   const ramp = growth ? GROWTH_RAMP : JOBS_RAMP;
+  const breaks = growth ? CLUSTER_GROWTH_BREAKS : jobsBreaks(clusters.map(c => Number(c.jobs_latest || 0)));
+  const value = c => growth ? c.jobs_growth_2019_latest : c.jobs_latest;
+  const fmtBreak = v => growth ? fmt.spct(v) : fmt.jobs(v);
+  const labels = ramp.map((_, i) => i === 0 ? `≤ ${fmtBreak(breaks[0])}` : i === ramp.length - 1 ? `> ${fmtBreak(breaks[breaks.length - 1])}` : `${fmtBreak(breaks[i - 1])}–${fmtBreak(breaks[i])}`);
+  // Highest class on top, as on a vertical scale.
+  const rows = ramp.map((c, i) => `<span><i class="sw" style="background:${c}"></i>${escapeHtml(labels[i])}</span>`).reverse().join("");
+  legend.innerHTML = `<span class="jl-title">${escapeHtml(growth ? `Jobs, % change 2019–${year}` : `Jobs per cluster area, ${year}`)}</span>${rows}<span><i class="sw" style="background:${COLORS.noise}"></i>No jobs data</span>`;
   legend.hidden = false;
-
-  if (jobsLevel() === "cluster" || !data) {
-    const clusters = getClusters();
-    const value = c => growth ? c.jobs_growth_2019_latest : c.jobs_latest;
-    const breaks = growth ? CLUSTER_GROWTH_BREAKS : jobsBreaks(clusters.map(c => Number(c.jobs_latest || 0)));
-    legend.innerHTML = jobsLegendHtml(growth ? `Jobs, % change 2019–${year}` : `Jobs per cluster area, ${year}`, ramp, breaks, growth,
-      `<span><i class="sw" style="background:${COLORS.noise}"></i>No jobs data</span><span class="jl-hint">Zoom in to see hexagons</span>`);
-    return {
-      level: "cluster",
-      colorFor: cluster => {
-        const v = value(cluster);
-        return v == null || !Number.isFinite(Number(v)) ? COLORS.noise : rampColor(Number(v), breaks, ramp);
-      },
-      tooltipFor: cluster => hasJobs(cluster)
-        ? `Cluster ${cluster.display_cluster_id ?? cluster.node_id} · ${fmt.n(cluster.jobs_latest)} jobs, ${jobsLabel(cluster)} · ${fmt.spct(cluster.jobs_growth_2019_latest)} since 2019`
-        : `Cluster ${cluster.display_cluster_id ?? cluster.node_id} · no jobs data`,
-    };
-  }
-
-  const key = state.clusterView === "anchor" ? "cn" : "ca";
-  const features = (data.features || []).filter(f => Number(f.properties[key]) >= 0);
-  const breaks = growth ? GROWTH_BREAKS : jobsBreaks(features.map(f => Number(f.properties.j || 0)));
-  const layer = L.geoJSON({ type: "FeatureCollection", features }, {
-    style: f => {
-      const p = f.properties;
-      const value = growth ? p.g : p.j;
-      const missing = value == null;
-      return {
-        color: "#FFFFFF",
-        weight: 0.4,
-        fillColor: missing ? COLORS.noise : rampColor(Number(value), breaks, ramp),
-        fillOpacity: missing ? 0.35 : 0.85,
-      };
+  return {
+    colorFor: cluster => {
+      const v = value(cluster);
+      return v == null || !Number.isFinite(Number(v)) ? COLORS.noise : rampColor(Number(v), breaks, ramp);
     },
-    interactive: true,
-  }).bindPopup(layerItem => {
-    const p = layerItem.feature.properties;
-    return `<span class="pk">Jobs in this hexagon</span><strong>${fmt.n(p.j)} jobs, ${year}</strong><br>${p.j19 == null ? "No 2019 data" : `${fmt.n(p.j19)} in 2019 · ${fmt.spct(p.g)}`}<br>Cluster ${escapeHtml(displayIdFor(Number(p[key])))}`;
-  }).addTo(state.map);
-  state.layers.push(layer);
-  // Footprints: the area whose blocks are counted (member points buffered 0.25 mi).
-  const view = state.clusterView === "anchor" ? "anchor" : "all";
-  const outlines = L.geoJSON({ type: "FeatureCollection", features: (data.footprints || []).filter(f => f.properties.view === view) }, {
-    style: f => ({
-      color: Number(f.properties.node_id) === state.selectedClusterId ? COLORS.selected : COLORS.boundary,
-      weight: Number(f.properties.node_id) === state.selectedClusterId ? 2.6 : 1.2,
-      fill: false,
-      opacity: .85,
-    }),
-    interactive: false,
-  }).addTo(state.map);
-  state.layers.push(outlines);
-  legend.innerHTML = jobsLegendHtml(growth ? `Jobs, % change 2019–${year}` : `Jobs per hexagon, ${year}`, ramp, breaks, growth,
-    `<span><i class="fp-ico"></i>Cluster footprint</span>`);
-  return { level: "hex" };
+    tooltipFor: cluster => hasJobs(cluster)
+      ? `Cluster ${cluster.display_cluster_id ?? cluster.node_id} · ${fmt.n(cluster.jobs_latest)} jobs, ${jobsLabel(cluster)} · ${fmt.spct(cluster.jobs_growth_2019_latest)} since 2019`
+      : `Cluster ${cluster.display_cluster_id ?? cluster.node_id} · no jobs data`,
+  };
 }
 
 function displayIdFor(nodeId) {
@@ -941,8 +871,8 @@ function renderLegend() {
   const jobsControl = document.getElementById("jobsControl");
   jobsControl.hidden = !isLine3();
   const select = document.getElementById("jobsLayer");
-  select.disabled = !state.msa?.has_block_map;
-  select.title = state.msa?.has_block_map ? "" : "No clusters with jobs data in this metro";
+  select.disabled = !anyClusterJobs();
+  select.title = anyClusterJobs() ? "" : "No clusters with jobs data in this metro";
 }
 
 function addBasemap(map) {
@@ -972,10 +902,6 @@ function renderMap({ fit = true } = {}) {
   if (!state.map) {
     state.map = L.map("clusterMap", { zoomControl: true, preferCanvas: true, scrollWheelZoom: true });
     addBasemap(state.map);
-    // The jobs layer switches between cluster fills and hexagons with the zoom.
-    state.map.on("zoomend", () => {
-      if (state.jobsLayer !== "off" && state.jobsDrawnLevel && state.jobsDrawnLevel !== jobsLevel()) renderMap({ fit: false });
-    });
   }
   state.layers.forEach(layer => layer.remove());
   state.layers = [];
@@ -984,7 +910,6 @@ function renderMap({ fit = true } = {}) {
   const col = clusterColumn();
   // Draw background points first so anchors stay on top.
   const showJobs = drawJobsLayer();
-  state.jobsDrawnLevel = showJobs?.level || null;
   // Cluster circles are drawn before the asset points: the canvas hands a click to the
   // topmost shape, so a click on a point opens its popup and a click elsewhere in the
   // circle still selects the cluster.
@@ -995,10 +920,7 @@ function renderMap({ fit = true } = {}) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
     const id = Number(cluster.node_id ?? cluster.cluster_id);
     const selected = state.selectedClusterId === id;
-    // Jobs layer zoomed out: the whole cluster is filled with its jobs color. Zoomed in: the hexagon
-    // footprints take over and the circle stays only as an invisible click target.
-    const jobsFill = showJobs?.level === "cluster" ? showJobs.colorFor(cluster) : null;
-    const hexLevel = showJobs?.level === "hex";
+    const jobsFill = showJobs ? showJobs.colorFor(cluster) : null;
     const circle = L.circle([lat, lon], {
       radius: clusterRadius.get(cluster) * 1609.344,
       color: selected ? COLORS.selected : COLORS.boundary,
@@ -1006,8 +928,8 @@ function renderMap({ fit = true } = {}) {
       dashArray: selected || jobsFill ? null : "5 4",
       fill: true,
       fillColor: jobsFill || COLORS.selected,
-      fillOpacity: jobsFill ? .7 : selected && !hexLevel ? .06 : 0,
-      opacity: hexLevel ? 0 : .9,
+      fillOpacity: jobsFill ? .72 : selected ? .06 : 0,
+      opacity: .9,
     }).on("click", () => selectCluster(id)).addTo(state.map);
     if (jobsFill) circle.bindTooltip(showJobs.tooltipFor(cluster), { sticky: true });
     const label = L.divIcon({
@@ -1172,7 +1094,11 @@ function renderTable() {
   const panel = document.getElementById("tablePanel");
   const note = document.getElementById("tableNote");
   const definitions = document.getElementById("tableDefinitions");
-  const clusters = getClusters().slice().sort((a, b) => Number(b.allocations_usd || 0) - Number(a.allocations_usd || 0));
+  // A cluster picked in either section narrows the tables to that cluster; "All clusters" shows them all.
+  const sel = state.selectedClusterId;
+  const clusters = getClusters().slice()
+    .sort((a, b) => Number(b.allocations_usd || 0) - Number(a.allocations_usd || 0))
+    .filter(c => sel == null || Number(c.node_id ?? c.cluster_id) === sel);
   let headers = [];
   let rows = [];
   let rowIds = [];
@@ -1186,10 +1112,10 @@ function renderTable() {
       { label: "Anchors", title: isLine3() ? "Number of anchors in the cluster: major contractors, research universities, federal research centers, and government installations." : "Anchor records in the cluster: Big 5 firms, universities/colleges, and DoD labs." },
       { label: isLine3() ? "DoD, DOE & NASA Allocations" : "Allocations", title: isLine3() ? "Allocations from USAspending awards from DoD, DoE, and NASA tied to assets in the cluster (annual estimate), with a breakdown by federal department or agency." : "Estimated annual allocations tied to assets in the cluster." },
       ...(isLine3() ? [
-        { label: "Jobs in Cluster Area, 2024", title: "All LODES jobs (workplace) in the census blocks inside the cluster footprint, 2024. This is the clusters employment base, not limited to national security jobs. Alaska and Michigan use their latest year (*)." },
+        { label: "Jobs in Cluster Area, 2024", title: "All LODES jobs (workplace) in the census blocks inside the cluster circle, 2024. This is the clusters employment base, not limited to national security jobs. Alaska and Michigan use their latest year (*)." },
         { label: "Job Growth 2019–24", title: "Percent change in jobs in the cluster area, 2019 to 2024, and the difference with the whole metro's growth (percentage points)." },
       ] : []),
-      { label: "Top Sector", title: isLine3() ? "The national security sector with the largest DoD + NASA allocations among assets in the cluster, with its corresponding share. DoE allocations are left out: they are never assigned a national security sector." : "Defense sector with the largest allocation total among assets in the cluster, with its share of coded sector allocations." },
+      { label: "Top Sector", title: isLine3() ? "Top award-level national security sector, by share of the cluster's DoD + NASA award allocations, with its share. DoE awards are left out: the sector taxonomy was built for defense." : "Defense sector with the largest allocation total among assets in the cluster, with its share of coded sector allocations." },
       { label: "Top Activity", title: "Top award-level activity, by share of cluster award allocations, with its share." },
       { label: "Top Technology", title: "Top award-level technology, by allocations, with its share of cluster award allocations." },
       { label: "Top Organization", title: "The organization with the highest allocation total in the cluster, with its share of cluster allocations." },
@@ -1221,7 +1147,7 @@ function renderTable() {
     note.textContent = "This table lists the largest assets in the selected metro and current cluster view. Use it to identify leading organizations, asset types, activities, technologies, and allocation scale.";
     const col = clusterColumn();
     const assetRows = visibleAssets()
-      .filter(a => Number(a[col]) >= 0)
+      .filter(a => Number(a[col]) >= 0 && (sel == null || Number(a[col]) === sel))
       .sort((a, b) => Number(b.estimated_annual_allocations_usd || 0) - Number(a.estimated_annual_allocations_usd || 0))
       .slice(0, 100);
     headers = [
@@ -1235,7 +1161,6 @@ function renderTable() {
       { label: allocLabel(), title: isLine3() ? "USAspending awards from DoD, DoE and NASA tied to the asset (annual estimate)." : "Estimated annual allocations tied to the asset." },
     ];
     rows = assetRows.map(a => [a.organization_name, displayIdFor(Number(a[col])), a.city, displayAssetCategory(a), a.innovation_firm_group || "—", uniqueListText(a.activity), uniqueListText(a.technology), fmt.usd(a.estimated_annual_allocations_usd)]);
-    rowIds = assetRows.map(a => Number(a[col]));
   } else if (state.currentTab === "detail") {
     note.textContent = "This table combines sector, activity, and technology profiles for each cluster. It offers a detailed view of the top sector, activity, and technology fields in the cluster summary table.";
     headers = [
@@ -1335,7 +1260,6 @@ function bindEvents() {
   });
   document.getElementById("jobsLayer").addEventListener("change", async event => {
     state.jobsLayer = event.target.value;
-    if (state.jobsLayer !== "off") await ensureBlocks();
     renderMap({ fit: false });
   });
   document.querySelectorAll(".tab").forEach(button => {

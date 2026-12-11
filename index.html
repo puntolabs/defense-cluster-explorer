@@ -10,7 +10,7 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Public+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" crossorigin="">
-  <link rel="stylesheet" href="./styles.css?v=20261211c">
+  <link rel="stylesheet" href="./styles.css?v=20261211e">
 </head>
 <body>
 <div class="shell">
@@ -68,10 +68,6 @@
           <button class="tbtn seg on" type="button" data-view="all">All DBSCAN clusters</button>
           <button class="tip" type="button" aria-label="About the cluster views">i<span class="tipbox"><span class="tt">Two ways to read the same points.</span><span class="tb"><b>Anchor-filtered</b> — keeps only clusters containing at least one anchor: a major contractor ($100M+ a year), research university ($25M+), federal research center, or government installation.</span><span class="tb"><b>All DBSCAN clusters</b> — every spatial concentration that meets the radius and minimum-asset thresholds.</span></span></button>
         </div>
-        <div class="cgroup">
-          <span class="tlab">Cluster</span>
-          <label class="pill select"><select class="cluster-select" aria-label="Selected cluster"></select></label>
-        </div>
         <span class="tsep"></span>
         <div class="cgroup">
           <span class="tlab">Layers</span>
@@ -86,11 +82,6 @@
         </div>
       </div>
 
-      <div class="statusbar">
-        <span class="k">Parameters</span>
-        <span class="v" id="parameterCard">Select a metro to load cluster parameters.</span>
-      </div>
-
       <div class="herogrid">
         <div class="card">
           <div class="cardhead">
@@ -101,15 +92,22 @@
             <span class="acts"><span class="sub">click a cluster to profile it</span></span>
           </div>
           <div class="mapbody">
-            <div id="clusterMap"></div>
             <div class="maplegend" id="mapLegend"></div>
-            <div class="maplegend jobslegend" id="jobsLegend" hidden></div>
+            <div class="mapwrap">
+              <div id="clusterMap"></div>
+              <div class="jobslegend" id="jobsLegend" hidden></div>
+            </div>
           </div>
         </div>
 
         <div class="card keycard" id="profilePanel">
           <div class="panel-hint">Select a cluster on the map or scorecards to preview its profile.</div>
         </div>
+      </div>
+
+      <div class="statusbar">
+        <span class="k">Parameters</span>
+        <span class="v" id="parameterCard">Select a metro to load cluster parameters.</span>
       </div>
 
       <dl class="strip" aria-label="Metro overview">
@@ -213,7 +211,7 @@
               <tr><td>Structure</td><td>How concentrated the cluster is around its top organization, by allocations.</td><td>The top organization's allocation share over the total cluster’s allocations: 80%+ highly concentrated, 60-79% concentrated, 35-59% moderately concentrated, below 35% diversified.</td></tr>
               <tr><td>Top Sector</td><td>The largest national security sector represented in the cluster.</td><td>The national security sector with the highest total DoD + NASA allocations. DoE allocations are left out from the sector ranking.</td></tr>
               <tr><td>Top Activity / Technology</td><td>The largest award-level activity or technology for the cluster.</td><td>The activities and technologies with the largest share of total cluster award allocations (by award-level profiles from USAspending DoD, DoE, and NASA awards). About a third of award allocations carry a technology label. Technology shares are calculated over these awards, excluding allocations with no assigned technologies.</td></tr>
-              <tr><td>Jobs in the cluster area</td><td>The employment base of the place, not limited to national security jobs.</td><td>All jobs (LODES 8.5, workplace, all job types) in the census blocks whose internal point falls inside the cluster footprint: member points buffered by 0.25 mile. A block in two footprints goes to the cluster of the nearest asset, so no job counts twice.</td></tr>
+              <tr><td>Jobs in the cluster area</td><td>The employment base of the place, not limited to national security jobs.</td><td>All jobs (LODES 8.5, workplace, all job types) in the census blocks whose internal point falls inside the cluster circle drawn on the map. A block in two circles goes to the cluster of the nearest asset, so no job counts twice.</td></tr>
               <tr><td>Job growth</td><td>How fast the cluster’s employment base grew, and against its metro.</td><td>Percent and absolute change 2019–2024 and 2014–2024, and growth relative to the metro (cluster % minus metro %), which removes the metro-wide trend.</td></tr>
               <tr><td>Fastest-growing cluster (tag)</td><td>The cluster area with the highest job growth in its metro.</td><td>Highest 2019–2024 growth within the metro, among clusters with at least 1,000 jobs in 2019, so small sites do not win on percentages. Only in metros with at least two such clusters.</td></tr>
             </tbody>
@@ -227,7 +225,7 @@
           <li><b>Noise in single blocks.</b> LODES adds noise to block values for confidentiality. Cluster totals are reliable; the jobs map should be read as a pattern, not block by block.</li>
           <li><b>Compare within a metro.</b> Search radius and minimum assets differ by metro, so cluster sizes and jobs compare best inside one metro.</li>
           <li><b>Years.</b> 2014, 2019 and 2024, all from the LODES 8.5 release on 2020 census blocks. Alaska (latest 2016, no 2019) and Michigan (latest 2021) have no 2024; their latest year is used and marked with *.</li>
-          <li><b>Jobs map.</b> Hexagons (H3, about 0.1 sq mi each) sum the jobs of the blocks inside the cluster footprints; footprints outline the area counted.</li>
+          <li><b>Jobs map.</b> Each cluster is filled with the color of its own total: jobs in the cluster area, or their change since 2019. The jobs are those of the census blocks inside the cluster circle.</li>
         </ul>
       </div>
       <p class="provnote">Basemap: <b>OpenFreeMap</b> vector tiles built from <b>OpenStreetMap</b> data (ODbL), rendered with MapLibre GL — open-source and free to use without an API key or commercial license.</p>
@@ -240,6 +238,6 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js" crossorigin=""></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.0.22/leaflet-maplibre-gl.js" crossorigin=""></script>
-  <script src="./app.js?v=20261211c"></script>
+  <script src="./app.js?v=20261211f"></script>
 </body>
 </html>
