@@ -976,6 +976,7 @@ function renderMap({ fit = true } = {}) {
   // circle still selects the cluster.
   // Larger clusters first, so smaller ones (and their fills) sit on top.
   const clusterRadius = new Map(getClusters().map(c => [c, clusterRadiusMiles(c)]));
+  const clusterBounds = L.latLngBounds([]);
   [...clusterRadius.keys()].sort((a, b) => clusterRadius.get(b) - clusterRadius.get(a)).forEach(cluster => {
     const lat = Number(cluster.lat_centroid), lon = Number(cluster.lon_centroid);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
@@ -992,6 +993,10 @@ function renderMap({ fit = true } = {}) {
       fillOpacity: jobsFill ? .72 : selected ? .06 : 0,
       opacity: .9,
     }).on("click", () => selectCluster(id)).addTo(state.map);
+    // The circle's box from its radius (circle.getBounds() needs a map view, which the first render does not have yet).
+    const dLat = clusterRadius.get(cluster) / 69.0;
+    const dLon = dLat / Math.max(Math.cos(lat * Math.PI / 180), 0.2);
+    clusterBounds.extend([[lat - dLat, lon - dLon], [lat + dLat, lon + dLon]]);
     if (jobsFill) circle.bindTooltip(showJobs.tooltipFor(cluster), { sticky: true });
     const label = L.divIcon({
       className: `cluster-label${selected ? " sel" : ""}`,
@@ -1032,7 +1037,11 @@ function renderMap({ fit = true } = {}) {
     state.layers.push(marker);
   });
   if (!fit) return;
-  if (state.msa.map_bounds?.length === 4) {
+  // Open on the clusters: the metro's outlying points (power plants, ports, rural sites) would otherwise pull the
+  // view out until the clusters are tiny. With no clusters in the view, fit every point instead.
+  if (clusterBounds.isValid()) {
+    state.map.fitBounds(clusterBounds, { padding: [24, 24], maxZoom: 12 });
+  } else if (state.msa.map_bounds?.length === 4) {
     const [lonMin, latMin, lonMax, latMax] = state.msa.map_bounds.map(Number);
     state.map.fitBounds([[latMin, lonMin], [latMax, lonMax]], { padding: [24, 24] });
   } else if (bounds.length) {
