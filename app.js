@@ -8,6 +8,7 @@ const state = {
   currentTab: "clusters",
   jobsLayer: "off",
   openSections: new Set(),
+  legendFilter: new Set(),   // map legend keys picked by the user; empty = show everything
 };
 
 // Palette shared with The National Security Economy dashboard (see styles.css).
@@ -158,6 +159,19 @@ function compactProfileText(value, limit = 5) {
     .filter(Boolean)
     .slice(0, limit)
     .join("; ");
+}
+
+// Assets added from manual or official-source lists (labs, bases, ports, airports, power plants) have no contract
+// data in USAspending, so they carry no dollar value. They show "—", not "$0" (flag set by build_static_data.py).
+const NO_AWARD_NOTE = "Added from manual or official-source lists; no contract data is registered to value it in dollars.";
+const NO_AWARD_TEXT = "—";
+
+function noAwardData(asset) {
+  return asset.no_award_data === true;
+}
+
+function noAwardFootnote() {
+  return `<p class="fnote">${NO_AWARD_TEXT} ${escapeHtml(NO_AWARD_NOTE)}</p>`;
 }
 
 function getClusters() {
@@ -473,6 +487,7 @@ function anchorEntries(cluster) {
         type: displayAssetCategory(asset),
         anchorType: asset.anchor_type,
         allocations: 0,
+        noData: true,
         prv: 0,
         dod: 0,
         doe: 0,
@@ -481,6 +496,7 @@ function anchorEntries(cluster) {
         defenseSite: false,
       };
       current.allocations += Number(asset.estimated_annual_allocations_usd || 0);
+      if (!noAwardData(asset)) current.noData = false;
       current.prv += Number(asset.plant_replacement_value_usd || 0);
       current.dod += Number(asset.usd_dod || 0);
       current.doe += Number(asset.usd_doe || 0);
@@ -519,6 +535,7 @@ function topAnchors(cluster, limit = 5) {
 
 function anchorValueText(entry) {
   if (entry.anchorType === "Government installation" && entry.prv > 0) return `${fmt.usd(entry.prv)} PRV`;
+  if (entry.noData) return NO_AWARD_TEXT;
   return fmt.usd(entry.allocations);
 }
 
@@ -531,10 +548,12 @@ function topAssets(cluster, limit = 5) {
       organization: asset.organization_name || "Unknown",
       type: displayAssetCategory(asset),
       allocations: 0,
+      noData: true,
       largestRowAllocation: -Infinity,
       hasAnchor: false,
     };
     current.allocations += allocation;
+    if (!noAwardData(asset)) current.noData = false;
     if (realAnchor(asset) && !current.hasAnchor) {
       current.type = displayAssetCategory(asset);
       current.hasAnchor = true;
@@ -857,18 +876,59 @@ function displayIdFor(nodeId) {
   return cluster ? (cluster.display_cluster_id ?? nodeId) : nodeId;
 }
 
+// Legend key of a map point: the legend item it is drawn as. Clicking legend items filters the map to those keys.
+function legendKeyFor(asset, col = clusterColumn()) {
+  if (drawnAsAnchor(asset)) {
+    if (isLine3()) return asset.anchor_type;
+    if (isMilitaryBase(asset)) return "Military Base";
+    const category = displayAssetCategory(asset);
+    return { "Big 5 Firm": "Big 5" }[category] || category;
+  }
+  if (asset.talent_layer) return "talent";
+  return Number(asset[col]) >= 0 ? "clustered" : "noise";
+}
+
+function legendFiltered(assets) {
+  if (!state.legendFilter.size) return assets;
+  const col = clusterColumn();
+  return assets.filter(asset => state.legendFilter.has(legendKeyFor(asset, col)));
+}
+
 function renderLegend() {
   const legend = document.getElementById("mapLegend");
   const anchors = isLine3()
     ? [["Major contractor", "big5"], ["Federal research center", "dod"], ["Research university", "uni"], ["Government installation", "mil"]]
     : [["Big 5", "big5"], ["DoD Lab", "dod"], ["University / College", "uni"], ["Military Base", "mil"]];
-  legend.innerHTML = `
-    <span><i class="dot clustered"></i>Clustered asset</span>
-    <span><i class="dot noise"></i>Non-clustered</span>
-    <span><i class="ring-ico"></i>Cluster boundary</span>
-    ${anchors.map(([label, cls]) => `<span><i class="dot ${cls}"></i>${escapeHtml(label)}</span>`).join("")}
-    ${isLine3() ? `<span><i class="dot talent"></i>College / university (talent)</span>` : ""}
-  `;
+  const items = [
+    ["clustered", "Clustered asset", `<i class="dot clustered"></i>`],
+    ["noise", "Non-clustered", `<i class="dot noise"></i>`],
+    ["boundary", "Cluster boundary", `<i class="ring-ico"></i>`],
+    ...anchors.map(([label, cls]) => [label, label, `<i class="dot ${cls}"></i>`]),
+    ...(isLine3() ? [["talent", "College / university (talent)", `<i class="dot talent"></i>`]] : []),
+  ];
+  const filter = state.legendFilter;
+  legend.classList.toggle("filtering", filter.size > 0);
+  legend.innerHTML = items.map(([key, label, icon]) => `<button type="button" class="lg${filter.has(key) ? " on" : ""}" data-key="${escapeHtml(key)}" aria-pressed="${filter.has(key)}" title="${escapeHtml(key === "boundary" ? "Show only the cluster boundaries" : "Show only these on the map; click again to remove")}">${icon}${escapeHtml(label)}</button>`).join("")
+    + (filter.size ? `<button type="button" class="lg-reset">Show all</button>` : "");
+  legend.querySelectorAll(".lg").forEach(button => {
+    button.addEventListener("click", () => {
+      const key = button.dataset.key;
+      if (filter.has(key)) filter.delete(key);
+      else {
+        filter.add(key);
+        // Non-clustered points only exist on the map when their layer is on.
+        const noise = document.getElementById("showNoise");
+        if (key === "noise" && !noise.checked) noise.checked = true;
+      }
+      renderLegend();
+      renderMap({ fit: false });
+    });
+  });
+  legend.querySelector(".lg-reset")?.addEventListener("click", () => {
+    filter.clear();
+    renderLegend();
+    renderMap({ fit: false });
+  });
   const jobsControl = document.getElementById("jobsControl");
   jobsControl.hidden = !isLine3();
   const select = document.getElementById("jobsLayer");
@@ -906,7 +966,7 @@ function renderMap({ fit = true } = {}) {
   }
   state.layers.forEach(layer => layer.remove());
   state.layers = [];
-  const assets = mapVisibleAssets();
+  const assets = legendFiltered(mapVisibleAssets());
   const bounds = [];
   const col = clusterColumn();
   // Draw background points first so anchors stay on top.
@@ -965,8 +1025,9 @@ function renderMap({ fit = true } = {}) {
       <span class="pk">${escapeHtml(displayAssetCategory(asset))}</span>
       <strong>${escapeHtml(asset.organization_name || "Unknown")}</strong>
       <span class="pl">${escapeHtml(asset.city || "—")}</span>
-      <span class="pl">${clusterText(asset, col)} · ${fmt.usd(asset.estimated_annual_allocations_usd)}</span>
+      <span class="pl">${clusterText(asset, col)} · ${noAwardData(asset) ? NO_AWARD_TEXT : fmt.usd(asset.estimated_annual_allocations_usd)}</span>
       ${asset.usd_dod != null && Number(asset.estimated_annual_allocations_usd) > 0 ? `<span class="pd">${escapeHtml(deptSplitText(asset))}</span>` : ""}
+      ${noAwardData(asset) ? `<span class="pd">${escapeHtml(NO_AWARD_NOTE)}</span>` : ""}
     `).addTo(state.map);
     state.layers.push(marker);
   });
@@ -994,15 +1055,23 @@ function drow(label, value, cls = "") {
 
 function anchorRows(anchors) {
   if (!anchors.length) return `<p class="empty">No anchors in this cluster.</p>`;
-  return anchors.map(a => {
+  let anyNoData = false;
+  const rows = anchors.map(a => {
     const prv = a.anchorType === "Government installation" && a.prv > 0;
-    return `<div class="arow"><span>${escapeHtml(a.organization)}${a.department ? ` <span class="dept">(${escapeHtml(a.department)})</span>` : ""}<em>${escapeHtml(a.type)}</em></span><span class="n"${prv ? ` title="Plant replacement value: physical size, not an allocation"` : ""}>${escapeHtml(anchorValueText(a))}</span></div>`;
+    const noData = !prv && a.noData;
+    anyNoData = anyNoData || noData;
+    const title = prv ? "Plant replacement value: physical size, not an allocation" : noData ? NO_AWARD_NOTE : "";
+    return `<div class="arow"><span>${escapeHtml(a.organization)}${a.department ? ` <span class="dept">(${escapeHtml(a.department)})</span>` : ""}<em>${escapeHtml(a.type)}</em></span><span class="n"${title ? ` title="${escapeHtml(title)}"` : ""}>${escapeHtml(anchorValueText(a))}</span></div>`;
   }).join("");
+  return rows + (anyNoData ? noAwardFootnote() : "");
 }
 
 function arows(items, labelKey, emptyText) {
   if (!items.length) return `<p class="empty">${escapeHtml(emptyText)}</p>`;
-  return items.map(item => `<div class="arow"><span>${escapeHtml(item.organization)}<em>${escapeHtml(item[labelKey])}</em></span><span class="n">${fmt.usd(item.allocations)}</span></div>`).join("");
+  const rows = items.map(item => item.noData
+    ? `<div class="arow"><span>${escapeHtml(item.organization)}<em>${escapeHtml(item[labelKey])}</em></span><span class="n" title="${escapeHtml(NO_AWARD_NOTE)}">${NO_AWARD_TEXT}</span></div>`
+    : `<div class="arow"><span>${escapeHtml(item.organization)}<em>${escapeHtml(item[labelKey])}</em></span><span class="n">${fmt.usd(item.allocations)}</span></div>`).join("");
+  return rows + (items.some(item => item.noData) ? noAwardFootnote() : "");
 }
 
 // Top Anchors, Top Assets and Technology-Oriented Firms fold away (closed by default) so the panel stays about
@@ -1165,7 +1234,8 @@ function renderTable() {
       { label: "Technology", title: "Technology label attached to the asset record." },
       { label: allocLabel(), title: isLine3() ? "USAspending awards from DoD, DoE and NASA tied to the asset (annual estimate)." : "Estimated annual allocations tied to the asset." },
     ];
-    rows = assetRows.map(a => [a.organization_name, displayIdFor(Number(a[col])), a.city, displayAssetCategory(a), a.innovation_firm_group || "—", uniqueListText(a.activity), uniqueListText(a.technology), fmt.usd(a.estimated_annual_allocations_usd)]);
+    rows = assetRows.map(a => [a.organization_name, displayIdFor(Number(a[col])), a.city, displayAssetCategory(a), a.innovation_firm_group || "—", uniqueListText(a.activity), uniqueListText(a.technology), noAwardData(a) ? NO_AWARD_TEXT : fmt.usd(a.estimated_annual_allocations_usd)]);
+    if (assetRows.some(noAwardData)) note.textContent += ` ${NO_AWARD_TEXT} ${NO_AWARD_NOTE}`;
   } else if (state.currentTab === "detail") {
     note.textContent = "This table combines sector, activity, and technology profiles for each cluster. It offers a detailed view of the top sector, activity, and technology fields in the cluster summary table.";
     headers = [

@@ -1,4 +1,4 @@
-"""Build the dashboard data (data/manifest.json, data/msa/*.json, data/blocks/*.json) from a clustering run.
+"""Build the dashboard data (data/manifest.json, data/msa/*.json) from a clustering run.
 
     python scripts/build_static_data.py                                            # Line 3 (default)
     CLUSTER_OUTPUT_DIR=national_msa_anchor_nodes python scripts/build_static_data.py   # v1 (May run)
@@ -24,7 +24,7 @@ import pandas as pd
 SITE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = SITE_DIR / "data"
 MSA_DIR = DATA_DIR / "msa"
-BLOCKS_DIR = DATA_DIR / "blocks"
+BLOCKS_DIR = DATA_DIR / "blocks"   # No longer written (the jobs map fills whole clusters); removed on rebuild.
 
 # The clustering analysis lives in Clustering/cluster_defense_punto.
 # Set CLUSTER_ANALYSIS_DIR to read from somewhere else.
@@ -37,7 +37,7 @@ RUN_DIR = Path(_run) if Path(_run).is_absolute() else ROOT / "outputs" / _run
 WORKBOOK = RUN_DIR / "cluster_results.xlsx"
 TECH_PROFILE = RUN_DIR / "national_cluster_award_technology_profile.csv"
 ACTIVITY_PROFILE = RUN_DIR / "national_cluster_award_activity_profile.csv"
-BLOCK_MAP_DIR = RUN_DIR / "block_maps"   # Line 3 only: jobs by H3 hexagon and cluster footprints, per metro.
+SECTOR_PROFILE = RUN_DIR / "national_cluster_award_sector_profile.csv"   # DoD + NASA awards only
 
 # Metros shown: the Census metropolitan statistical areas (LSAD M1 in the 2023 CBSA file), the same set as
 # The National Security Economy dashboard (391 with assets). Micropolitan areas are left out.
@@ -76,6 +76,7 @@ ASSET_COLUMNS = [
     "carnegie_research",
     "departments_label",
     "plant_replacement_value_usd",
+    "no_award_data",
 ]
 
 CLUSTER_COLUMNS = [
@@ -144,6 +145,9 @@ PROFILE_COLUMNS = [
     "activity_coded_allocation_share",
     "top_award_technologies",
     "top_award_activities",
+    "sector_base_allocations_usd",
+    "sector_coded_allocation_share",
+    "top_award_sectors",
 ]
 
 
@@ -167,11 +171,15 @@ def clean_value(value):
     return value
 
 
+OPTIONAL_FLAGS = {"no_award_data"}
+
+
 def records(df: pd.DataFrame, columns: list[str]) -> list[dict]:
     cols = [col for col in columns if col in df.columns]
     clean = df[cols].replace({np.nan: None})
+    # Optional flags (no_award_data) are written only where set, to keep the metro files small.
     return [
-        {key: clean_value(value) for key, value in row.items()}
+        {key: clean_value(value) for key, value in row.items() if not (key in OPTIONAL_FLAGS and value is None)}
         for row in clean.to_dict(orient="records")
     ]
 
@@ -222,6 +230,7 @@ def main() -> None:
 
     tech = pd.read_csv(TECH_PROFILE) if TECH_PROFILE.exists() else pd.DataFrame()
     activity = pd.read_csv(ACTIVITY_PROFILE) if ACTIVITY_PROFILE.exists() else pd.DataFrame()
+    sector = pd.read_csv(SECTOR_PROFILE) if SECTOR_PROFILE.exists() else pd.DataFrame()
 
     assets = coerce_numeric(
         assets,
@@ -238,6 +247,12 @@ def main() -> None:
         ],
     )
     line3 = "usd_dod" in assets.columns
+    # Assets added from manual or official lists (labs, bases, ports, airports, power plants) carry no USAspending award
+    # data, so their $0 is "not valued", not "zero dollars". The dashboard shows them as "—" with a note.
+    # Manual centers that absorbed an operator's USAspending dollars (same-site merge) keep their value.
+    if "database" in assets.columns:
+        no_data = assets["database"].ne("USASpending") & pd.to_numeric(assets["estimated_annual_allocations_usd"], errors="coerce").fillna(0).eq(0)
+        assets["no_award_data"] = no_data.map({True: True, False: None})
     assets = assets.loc[assets["lat"].notna() & assets["lon"].notna()].copy()
     for cluster_df in [all_clusters, anchored_clusters]:
         coerce_numeric(
@@ -269,6 +284,8 @@ def main() -> None:
         coerce_numeric(tech, ["dbscan_node_id", "display_cluster_id", "asset_count", "award_count", "total_award_allocations_usd", "technology_coded_allocation_share"])
     if not activity.empty:
         coerce_numeric(activity, ["dbscan_node_id", "display_cluster_id", "asset_count", "award_count", "total_award_allocations_usd", "activity_coded_allocation_share"])
+    if not sector.empty:
+        coerce_numeric(sector, ["dbscan_node_id", "display_cluster_id", "asset_count", "award_count", "total_award_allocations_usd", "sector_base_allocations_usd", "sector_coded_allocation_share"])
 
     metros = metropolitan_names()
     if metros is not None:
@@ -285,6 +302,7 @@ def main() -> None:
         msa_anchor_clusters = anchored_clusters.loc[anchored_clusters["metro_area_std"].eq(msa_name)].copy()
         msa_tech = tech.loc[tech["metro_area_std"].eq(msa_name)].copy() if not tech.empty else pd.DataFrame()
         msa_activity = activity.loc[activity["metro_area_std"].eq(msa_name)].copy() if not activity.empty else pd.DataFrame()
+        msa_sector = sector.loc[sector["metro_area_std"].eq(msa_name)].copy() if not sector.empty else pd.DataFrame()
 
         total_allocations = float(pd.to_numeric(msa_assets["estimated_annual_allocations_usd"], errors="coerce").fillna(0).sum())
         payload = {
@@ -299,19 +317,9 @@ def main() -> None:
             "award_profiles": {
                 "technology": records(msa_tech, PROFILE_COLUMNS),
                 "activity": records(msa_activity, PROFILE_COLUMNS),
+                "sector": records(msa_sector, PROFILE_COLUMNS),
             },
         }
-        has_blocks = False
-        hex_path = BLOCK_MAP_DIR / f"{slug}_jobs_h3.geojson"
-        footprint_path = BLOCK_MAP_DIR / f"{slug}_footprints.geojson"
-        if hex_path.exists():
-            BLOCKS_DIR.mkdir(parents=True, exist_ok=True)
-            hexes = json.loads(hex_path.read_text())
-            if footprint_path.exists():
-                hexes["footprints"] = json.loads(footprint_path.read_text())["features"]
-            (BLOCKS_DIR / f"{slug}.json").write_text(json.dumps(hexes, separators=(",", ":")), encoding="utf-8")
-            has_blocks = True
-        payload["has_block_map"] = has_blocks
         (MSA_DIR / f"{slug}.json").write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
 
         usd = lambda col: float(pd.to_numeric(msa_assets[col], errors="coerce").fillna(0).sum()) if col in msa_assets.columns else None
@@ -334,7 +342,6 @@ def main() -> None:
                 "anchor_filtered_jobs_latest": first(msa_summary, "anchor_filtered_jobs_latest"),
                 "anchor_filtered_share_of_metro_jobs": first(msa_summary, "anchor_filtered_share_of_metro_jobs"),
                 "metro_jobs_latest_year": first(msa_summary, "metro_jobs_latest_year"),
-                "has_block_map": has_blocks,
             }
         )
 
